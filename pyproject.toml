@@ -34,8 +34,15 @@ reports = [
     "jinja2>=3.1 ; python_version >= '3.12'",
     "hickle>=5 ; python_version >= '3.12'",
     "matplotlib ; python_version >= '3.12'",
-    "psutil>=7.2.2",
+    "psutil>=7.2.2 ; python_version >= '3.12'",
+    # Imported directly by the reports; ska-ost-low-uv[postx] pulls them in today, but don't rely on that
+    "scipy ; python_version >= '3.12'",
+    "healpy ; python_version >= '3.12'",
+    "jax ; python_version >= '3.12'",
 ]
+
+[dependency-groups]
+dev = ["pytest"]
 
 [project.scripts]
 mccs-spider = "mccs_data_qa.cli:main"
