@@ -4,6 +4,7 @@ Run after the spider:  mccs-analyse [latest.csv] [out.xlsx] [calibration.xlsx]
 Needs: pandas, xlsxwriter.
 """
 
+import os
 import sys
 import pandas as pd
 
@@ -120,7 +121,9 @@ def calibration_sets(df: pd.DataFrame):
 
 def write_calibration_report(df: pd.DataFrame, out: str):
     summary, detail = calibration_sets(df)
-    with pd.ExcelWriter(out, engine='xlsxwriter', datetime_format='yyyy-mm-dd hh:mm:ss') as xw:
+    # Write beside it, then swap in, so the report UI (which polls the file) never reads it half-written
+    tmp = f'{out}.tmp.xlsx'  # pandas checks the extension
+    with pd.ExcelWriter(tmp, engine='xlsxwriter', datetime_format='yyyy-mm-dd hh:mm:ss') as xw:
         red = xw.book.add_format({'bg_color': '#F4B6B6'})
         for name, t in (('Calibration Sets', summary), ('Set Details', detail)):
             t.to_excel(xw, sheet_name=name, index=False)
@@ -130,6 +133,7 @@ def write_calibration_report(df: pd.DataFrame, out: str):
             col = t.columns.get_loc('Status')
             ws.conditional_format(1, 0, len(t), len(t.columns) - 1,
                                   {'type': 'formula', 'criteria': f'=${chr(65 + col)}2="FAILED"', 'format': red})
+    os.replace(tmp, out)
     print(f"Wrote {out}: {len(summary)} sets, {int((summary['Status'] == 'FAILED').sum())} with failures")
 
 

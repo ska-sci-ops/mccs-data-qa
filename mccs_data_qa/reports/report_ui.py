@@ -897,6 +897,75 @@ def delete_cal_run(d: Path):
         delay_fit_summary(report_dir(s, 'delay_fit'))
 
 
+# Kept by Delete reports: the conversion log belongs to the set, and the set QA mark is the reviewer's
+KEEP_IN_REPORTS = ('convert', 'set_qa.json')
+
+
+def set_in_use(s: Path) -> str:
+    """Why a set's files can't be deleted now (a report or conversion running or queued on it), or ''."""
+    s = s.resolve()
+
+    def touches(paths) -> bool:
+        return any(p.resolve() == s or s in p.resolve().parents for p in paths)
+
+    def names(r: Run) -> bool:
+        return any(str(s) in a for a in r.argv)
+
+    if touches([r.dir for r in RUNS.values() if r.live]) or any(names(r) for r in RUNS.values() if r.live):
+        return 'A report is running on it.'
+    if any(j.set.resolve() == s or touches([j.dir, *j.caldirs]) for j in QUEUE):
+        return 'A report is queued on it.'
+    tools = [r for r in TOOL_RUNS.values() if r.live] + TOOL_QUEUE
+    if touches([r.dir for r in tools]) or any(names(r) for r in tools):
+        return 'A conversion is running or queued on it.'
+    return ''
+
+
+def deletable(s: Path) -> str:
+    """Why a folder must not be deleted as a set, or '' if it may: it must be a set, not a symlink, and
+    strictly inside the UI's --root."""
+    root = STATE['root'].resolve()
+    if s.is_symlink():
+        return f'{s} is a symlink.'
+    if not (s / SET_YAML).is_file():
+        return f'{s} is not a calibration set (no {SET_YAML}).'
+    if root not in s.resolve().parents:
+        return f'{s} is not inside {root}.'
+    return set_in_use(s)
+
+
+def report_paths(s: Path) -> list[Path]:
+    """What Delete reports removes: everything in the set's reports/ but KEEP_IN_REPORTS."""
+    reports = s / 'reports'
+    return sorted(p for p in reports.iterdir() if p.name not in KEEP_IN_REPORTS) if reports.is_dir() else []
+
+
+def delete_reports(s: Path) -> list[Path]:
+    """Delete a set's reports (not its data, conversion log or set QA mark). Returns what was deleted.
+
+    Raises:
+        PermissionError: If `deletable()` refuses the set.
+    """
+    if why := deletable(s):
+        raise PermissionError(why)
+    paths = report_paths(s)
+    for p in paths:
+        # Never follow a symlink out of the set: unlink the link itself
+        shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+    return paths
+
+
+def delete_set(s: Path):
+    """Delete a whole set folder: its data, calibration_set.yaml, reports and QA marks.
+
+    Raises:
+        PermissionError: If `deletable()` refuses the set.
+    """
+    if why := deletable(s):
+        raise PermissionError(why)
+    shutil.rmtree(s)
+
+
 def import_cal_run(src: Path, dest: Path):
     """Copy a calibration run of another set into a set, and rebuild the set's comparison page.
 
@@ -923,13 +992,16 @@ def cal_coming(setdir: Path) -> bool:
     return bool(cal_runs(setdir) or cal_runs_coming(setdir))
 
 
+def _move(q: list, item, step: int):
+    """Move a queued item up (-1) or down (+1) in its queue; nothing if it has left it."""
+    if item in q:
+        i = q.index(item)
+        q.insert(min(max(i + step, 0), len(q) - 1), q.pop(i))
+
+
 def move_job(job: Job, step: int):
-    """Move a queued job up (-1) or down (+1); nothing if it has left the queue."""
-    if job not in QUEUE:
-        return
-    i = QUEUE.index(job)
-    j = min(max(i + step, 0), len(QUEUE) - 1)
-    QUEUE.insert(j, QUEUE.pop(i))
+    """Move a queued report up (-1) or down (+1); nothing if it has left the queue."""
+    _move(QUEUE, job, step)
     start_queued()
 
 
@@ -1057,10 +1129,159 @@ def brand(title: str):
     ui.label(title).classes('text-h6')
 
 
+def _job_detail(job: Job) -> str:
+    """Options, calibration runs read, and whether it waits for them, of a queued report."""
+    extra = shlex.join(job.argv) or 'default options'
+    if job.caldirs:
+        extra += f', cal {" ".join(d.name for d in job.caldirs)}'
+    return extra + (', waits for calibration' if not cal_ready(job) else '')
+
+
+def queue_menu(on_report, on_tool):
+    """Header Queue button, the same on every page: running, queued and recently completed reports, and
+    conversions and database updates, with a badge counting those running or queued.
+
+    Args:
+        on_report: Called with a report's run to show it.
+        on_tool: Called with a conversion or database update's run to show it.
+    """
+    sections = [
+        {
+            'title': 'Reports',
+            'runs': RUNS,
+            'queue': QUEUE,
+            'label': lambda x: run_label(x.dir),
+            'show': on_report,
+            'start': start_queued,
+            'run_now': run_now,
+            'blocked': run_now_blocked,
+            'detail': _job_detail,
+            'tip': 'Run now, alongside the running report',
+            'idle': 'Reports started while another runs are queued here.',
+        },
+        {
+            'title': 'Conversions & database',
+            'runs': TOOL_RUNS,
+            'queue': TOOL_QUEUE,
+            'label': lambda r: tool_label(r),  # Defined with the Calibration browser, below
+            'show': on_tool,
+            'start': start_tool,
+            'run_now': run_tool_now,
+            'blocked': lambda r: '',
+            'detail': lambda r: shlex.join(r.argv),
+            'tip': 'Run now, alongside the running job',
+            'idle': 'Conversions and database updates started while another runs are queued here.',
+        },
+    ]
+    live_rows = []  # (run, label) of each running job, updated by tick()
+    state = [None]
+
+    def show(sec: dict, r: Run):
+        menu.close()  # Else the menu covers the log it opened
+        sec['show'](r)
+
+    def act(sec: dict, fn):
+        """Change a queue, then start whatever can start."""
+        fn()
+        sec['start']()
+
+    @ui.refreshable
+    def body():
+        live_rows.clear()
+        for k, sec in enumerate(sections):
+            runs, q, label = sec['runs'], sec['queue'], sec['label']
+            ui.label(sec['title']).classes('text-subtitle1' + ' mt-6' * (k > 0))
+            live = [r for r in runs.values() if r.live]
+            ui.label('Running').classes('eyebrow')
+            if not live:
+                ui.label('Nothing running.').classes('text-xs text-grey-7')
+            for r in live:
+                with ui.row().classes('w-full items-center no-wrap'):
+                    ui.label(label(r)).classes('grow')
+                    live_rows.append((r, ui.label().classes('text-xs text-grey-7')))
+                    ui.button(icon='visibility', on_click=lambda r=r, sec=sec: show(sec, r)).props(
+                        'flat dense'
+                    ).tooltip('Show log')
+                    ui.button(icon='stop', color='negative', on_click=lambda r=r: cancel_run(r)).props(
+                        'flat dense'
+                    ).tooltip('Cancel')
+            with ui.row().classes('w-full items-center mt-2'):
+                ui.label(f'Queued ({len(q)})').classes('eyebrow grow')
+                ui.button('Clear', icon='clear_all', on_click=lambda q=q: q.clear()).props('flat dense').set_enabled(
+                    bool(q)
+                )
+            if not q:
+                ui.label(f'The queue is empty. {sec["idle"]}').classes('text-xs text-grey-7')
+            for i, x in enumerate(q):
+                with ui.row().classes('w-full items-center no-wrap'):
+                    ui.label(f'{i + 1}.').classes('w-6')
+                    with ui.column().classes('grow gap-0'):
+                        ui.label(label(x))
+                        ui.label(sec['detail'](x)).classes('text-xs text-grey-7 font-mono break-all')
+                    blocked = sec['blocked'](x)
+                    ui.button(
+                        icon='play_arrow', color='positive', on_click=lambda x=x, sec=sec: sec['run_now'](x)
+                    ).props('flat dense').tooltip(blocked or sec['tip']).set_enabled(not blocked)
+                    for icon, step, tip in (
+                        ('vertical_align_top', -len(q), 'Move to top'),
+                        ('arrow_upward', -1, 'Move up'),
+                        ('arrow_downward', 1, 'Move down'),
+                    ):
+                        ui.button(
+                            icon=icon, on_click=lambda x=x, sec=sec, step=step: act(sec, lambda: _move(sec['queue'], x, step))
+                        ).props('flat dense').tooltip(tip)
+                    ui.button(
+                        icon='delete',
+                        color='negative',
+                        on_click=lambda x=x, sec=sec: act(sec, lambda: x in sec['queue'] and sec['queue'].remove(x)),
+                    ).props('flat dense').tooltip('Remove from the queue')
+            done = sorted((r for r in runs.values() if not r.live), key=lambda r: r.finished or r.started, reverse=True)
+            ui.label('Recently completed').classes('eyebrow mt-2')
+            if not done:
+                ui.label('Nothing has finished since the UI started.').classes('text-xs text-grey-7')
+            for r in done[:N_RECENT]:
+                with ui.row().classes('w-full items-center no-wrap'):
+                    ui.label(label(r)).classes('grow')
+                    ui.badge(r.status, color=STATUS_COLOR.get(r.status, 'negative')).props('rounded')
+                    peak = f', peak {gib(r.peak_rss)}' if r.peak_rss else ''
+                    ui.label(f'{r.elapsed}{peak}, {ago(r.finished or r.started)}').classes('text-xs text-grey-7')
+                    ui.button(icon='visibility', on_click=lambda r=r, sec=sec: show(sec, r)).props(
+                        'flat dense'
+                    ).tooltip('Show')
+
+    def tick():
+        now = tuple(
+            (tuple(map(id, sec['queue'])), tuple((id(r), r.status) for r in sec['runs'].values())) for sec in sections
+        )
+        if now != state[0]:
+            state[0] = now
+            body.refresh()
+            n = sum(len(sec['queue']) + sum(r.live for r in sec['runs'].values()) for sec in sections)
+            badge.set_text(str(n))
+            badge.set_visibility(n > 0)
+        used, limit = memory_use()
+        set_text(mem, f'Memory {gib(used)} of {gib(limit)}')
+        for r, lbl in live_rows:
+            set_text(lbl, f'{r.elapsed}, {gib(r.rss)} (peak {gib(r.peak_rss)})')
+
+    with ui.button('Queue', icon='queue').props('flat no-caps color=white'):
+        badge = ui.badge(color='accent').props('floating rounded')
+        badge.set_visibility(False)
+        ui.tooltip('Running, queued and recently completed reports, conversions and database updates')
+        with ui.menu().classes('p-4').style('width: 640px; max-width: 95vw') as menu:
+            with ui.row().classes('w-full justify-end'):
+                mem = ui.label().classes('text-xs text-grey-7').tooltip(
+                    'Memory in use, of the container limit if it has one, else of the machine'
+                )
+            body()
+    ui.timer(0.5, tick)
+
+
 @ui.page('/')
 def index():
     """The single page: folder browser in a drawer, report cards, and set info, log and report tabs."""
-    view = {'run': latest_run(), 'n': 0, 'state': None, 'loading': False, 'queue': None, 'open': set()}
+    # A report picked in the Calibration browser's Queue menu, else the latest
+    view = {'run': STATE.pop('show_run', None) or latest_run(), 'n': 0, 'state': None, 'loading': False, 'open': set()}
     cards = {}  # Report name: dict of the card's live widgets
     runs = {}  # Run folder: last run on disk, read when first needed by a card
 
@@ -1254,6 +1475,15 @@ def index():
             cols = [{'name': k, 'label': k, 'field': k, 'align': 'left'} for k in keys]
             rows = [{k: str(f.get(k, '')) for k in keys} for f in files]
             ui.table(columns=cols, rows=rows).props('dense flat').classes('w-full')
+        # Checked again on click and after the confirmation, as runs start and finish meanwhile
+        outside = '' if STATE['root'].resolve() in s.resolve().parents else f'Only sets inside {STATE["root"]} can be deleted.'
+        with ui.row().classes('w-full justify-end gap-2 mt-4'):
+            b = ui.button('Delete reports', icon='delete_sweep', color='orange', on_click=lambda: ask_delete_reports(s))
+            b.props('unelevated no-caps').set_enabled(not outside and bool(report_paths(s)))
+            b.tooltip(outside or 'Delete the reports, keeping the data, conversion log and set QA mark')
+            b = ui.button('Delete set', icon='delete_forever', color='negative', on_click=lambda: ask_delete_set(s))
+            b.props('unelevated no-caps').set_enabled(not outside)
+            b.tooltip(outside or 'Delete the whole set folder: data, reports and QA marks')
 
     def toggle_options(name: str, col):
         view['open'] ^= {name}
@@ -1580,6 +1810,87 @@ def index():
         ui.notify(f'Deleted {run_label(d)}')
         folder.refresh()
 
+    def forget_runs(s: Path):
+        """Drop the runs of a set whose files were deleted, and stop showing one."""
+        under = lambda d: s in d.parents  # noqa: E731
+        for d in [d for d in [*RUNS, *runs] if under(d)]:
+            RUNS.pop(d, None)
+            runs.pop(d, None)
+        if view['run'] and under(view['run'].dir):
+            set_run(None)
+
+    async def ask_delete_reports(s: Path):
+        """Ask, then delete a set's reports, keeping its data, conversion log and set QA mark."""
+        if why := deletable(s):
+            ui.notify(f'Not deleted: {why}', type='warning')
+            return
+        paths = report_paths(s)
+        with ui.dialog() as dialog, ui.card().classes('max-w-lg'):
+            ui.label(f'Delete the reports of {s.name}?').classes('text-h6')
+            ui.label(f'This permanently deletes these from {s / "reports"}/:')
+            ui.label(', '.join(p.name for p in paths)).classes('font-mono text-xs break-all')
+            ui.label('The data, conversion log and set QA mark are kept. This cannot be undone.').classes(
+                'text-orange-9'
+            )
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
+                ui.button(
+                    'Delete reports', icon='delete_sweep', color='orange', on_click=lambda: dialog.submit(True)
+                ).props('unelevated no-caps')
+        ok = await dialog
+        dialog.delete()
+        if not ok:
+            return
+        try:
+            gone = await run.io_bound(delete_reports, s)  # Checks deletable() again: a run may have started
+        except PermissionError as err:
+            ui.notify(f'Not deleted: {err}', type='warning')
+            return
+        forget_runs(s)
+        ui.notify(f'Deleted {len(gone)} report folder{"s" * (len(gone) != 1)} of {s.name}')
+        set_info.refresh()
+        reports.refresh()
+        folder.refresh()
+
+    async def ask_delete_set(s: Path):
+        """Ask, with the set's name typed to confirm, then delete the whole set folder."""
+        if why := deletable(s):
+            ui.notify(f'Not deleted: {why}', type='warning')
+            return
+        with ui.dialog() as dialog, ui.card().classes('max-w-lg'):
+            ui.label(f'Delete set {s.name}?').classes('text-h6')
+            ui.label('This permanently deletes the whole folder:')
+            ui.label(str(s)).classes('font-mono text-xs break-all')
+            ui.label(
+                f'Its UVX files, {SET_YAML}, every report and all QA marks go. This cannot be undone. '
+                'If its data is still on the server, it can be converted again from the Calibration browser.'
+            ).classes('text-negative')
+            name = ui.input(f'Type {s.name} to confirm').props('dense outlined autofocus').classes('w-full')
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
+                go = ui.button(
+                    'Delete set', icon='delete_forever', color='negative', on_click=lambda: dialog.submit(True)
+                ).props('unelevated no-caps')
+            go.bind_enabled_from(name, 'value', backward=lambda v: v == s.name)
+        ok = await dialog
+        typed = name.value
+        dialog.delete()
+        if not ok or typed != s.name:
+            return
+        try:
+            await run.io_bound(delete_set, s)  # Checks deletable() again: a run may have started
+        except PermissionError as err:
+            ui.notify(f'Not deleted: {err}', type='warning')
+            return
+        forget_runs(s)
+        if STATE['set'] == s:
+            STATE['set'] = None
+        ui.notify(f'Deleted set {s.name}')
+        set_info.refresh()
+        reports.refresh()
+        folder.refresh()
+        pick_options()
+
     @ui.refreshable
     def report():
         r = view['run']
@@ -1617,6 +1928,7 @@ def index():
         r = view['run']
         s = set_of(r.dir) if r and not on_set_tab() else STATE['set']
         run_pick.set_visibility(s is not None)
+        run_set.set_visibility(s is not None)  # Else it still names a set just deleted
         if s is None:
             return
         run_set.set_text(f'{s.name} /')
@@ -1692,78 +2004,6 @@ def index():
         else:
             ui.notify(f'Queued {run_label(d)} at position {queued(d)}')
 
-    def show_from_queue(r: Run):
-        view['queue_menu'].close()  # Else the menu covers the log it opened
-        show(r)
-
-    @ui.refreshable
-    def queue_view():
-        live = [r for r in RUNS.values() if r.live]
-        view['live_rows'] = []  # (run, label) of each running report, updated by tick()
-        with ui.row().classes('w-full items-center no-wrap'):
-            ui.label('Running').classes('eyebrow grow')
-            view['mem'] = ui.label().classes('text-xs text-grey-7').tooltip(
-                'Memory in use, of the container limit if it has one, else of the machine'
-            )
-        if not live:
-            ui.label('Nothing running.').classes('text-xs text-grey-7')
-        for r in live:
-            with ui.row().classes('w-full items-center no-wrap'):
-                ui.label(run_label(r.dir)).classes('grow')
-                view['live_rows'].append((r, ui.label().classes('text-xs text-grey-7')))
-                ui.button(icon='visibility', on_click=lambda r=r: show_from_queue(r)).props('flat dense').tooltip(
-                    'Show log'
-                )
-                ui.button(icon='stop', color='negative', on_click=lambda r=r: cancel_run(r)).props(
-                    'flat dense'
-                ).tooltip('Cancel')
-        with ui.row().classes('w-full items-center mt-4'):
-            ui.label(f'Queued ({len(QUEUE)})').classes('eyebrow grow')
-            ui.button('Clear', icon='clear_all', on_click=lambda: QUEUE.clear()).props(
-                'flat dense'
-            ).set_enabled(bool(QUEUE))
-        if not QUEUE:
-            ui.label('The queue is empty. Reports started while another runs are queued here.').classes(
-                'text-xs text-grey-7'
-            )
-        for i, job in enumerate(QUEUE):
-            with ui.row().classes('w-full items-center no-wrap'):
-                ui.label(f'{i + 1}.').classes('w-6')
-                with ui.column().classes('grow gap-0'):
-                    ui.label(run_label(job.dir))
-                    extra = shlex.join(job.argv) or 'default options'
-                    if job.caldirs:
-                        extra += f', cal {" ".join(d.name for d in job.caldirs)}'
-                    wait = ', waits for calibration' if not cal_ready(job) else ''
-                    ui.label(f'{extra}{wait}').classes('text-xs text-grey-7 font-mono break-all')
-                blocked = run_now_blocked(job)
-                ui.button(icon='play_arrow', color='positive', on_click=lambda job=job: run_now(job)).props(
-                    'flat dense'
-                ).tooltip(blocked or 'Run now, alongside the running report').set_enabled(not blocked)
-                ui.button(
-                    icon='vertical_align_top', on_click=lambda job=job: move_job(job, -len(QUEUE))
-                ).props('flat dense').tooltip('Move to top')
-                ui.button(icon='arrow_upward', on_click=lambda job=job: move_job(job, -1)).props('flat dense')
-                ui.button(icon='arrow_downward', on_click=lambda job=job: move_job(job, 1)).props('flat dense')
-                ui.button(icon='delete', color='negative', on_click=lambda job=job: remove_job(job)).props(
-                    'flat dense'
-                ).tooltip('Remove from the queue')
-        done = sorted(
-            (r for r in RUNS.values() if not r.live), key=lambda r: r.finished or r.started, reverse=True
-        )
-        ui.label('Recently completed').classes('eyebrow mt-4')
-        if not done:
-            ui.label('No reports have finished since the UI started.').classes('text-xs text-grey-7')
-        for r in done[:N_RECENT]:
-            with ui.row().classes('w-full items-center no-wrap'):
-                ui.label(run_label(r.dir)).classes('grow')
-                ui.badge(r.status, color=STATUS_COLOR.get(r.status, 'negative')).props('rounded')
-                peak = f', peak {gib(r.peak_rss)}' if r.peak_rss else ''
-                ui.label(f'{r.elapsed}{peak}, {ago(r.finished or r.started)}').classes('text-xs text-grey-7')
-                ui.button(icon='visibility', on_click=lambda r=r: show_from_queue(r)).props('flat dense').tooltip(
-                    'Show'
-                )
-
     def update_card(s: Path, name: str, c: dict):
         d = card_dir(name)
         r, status, color, busy = status_of(d)
@@ -1838,17 +2078,6 @@ def index():
             update_card(s, name, c)
         if 'calibration' in cards and cal_list_state(s) != view.get('cal_list'):
             cal_list.refresh()
-        q = (tuple(map(id, QUEUE)), tuple(r.dir for r in RUNS.values() if r.live))
-        if q != view['queue']:
-            view['queue'] = q
-            queue_view.refresh()
-            n = len(QUEUE) + len(q[1])
-            view['queue_badge'].set_text(str(n))
-            view['queue_badge'].set_visibility(n > 0)
-        used, limit = memory_use()
-        set_text(view['mem'], f'Memory {gib(used)} of {gib(limit)}')
-        for lr, lbl in view['live_rows']:
-            set_text(lbl, f'{lr.elapsed}, {gib(lr.rss)} (peak {gib(lr.peak_rss)})')
         r = view['run']
         if r is not None and RUNS.get(r.dir) not in (None, r):
             # A queued re-run of the shown folder has started
@@ -1894,11 +2123,7 @@ def index():
         brand('SKA-Low UV reports')
         set_title = ui.label().classes('text-subtitle1 opacity-80')
         ui.space()
-        with ui.button('Queue', icon='queue').props('flat no-caps color=white'):
-            view['queue_badge'] = ui.badge(color='accent').props('floating rounded')
-            ui.tooltip('Running, queued and recently completed reports')
-            with ui.menu().classes('p-4').style('width: 640px; max-width: 95vw') as view['queue_menu']:
-                queue_view()
+        queue_menu(show, lambda r: (STATE.update(show_tool=r), ui.navigate.to('sets/')))
         ui.button('Calibration browser', icon='table_view', on_click=lambda: ui.navigate.to('sets/')).props(
             'flat no-caps color=white'
         ).tooltip('Browse, convert and update the calibration sets')
@@ -2090,7 +2315,7 @@ def set_columns() -> list[dict]:
          'headerTooltip': 'Reports run on the set; click to open the set in the report UI'},
         {'field': 'status', 'headerName': 'Status', 'width': 105, ':cellRenderer': STATUS_JS},
         {'field': 'on_disk', 'headerName': 'On disk', 'width': 105, ':cellRenderer': ON_DISK_JS, **num,
-         'headerTooltip': 'Observations still on the server (Update database > Check files still exist)'},
+         'headerTooltip': 'Observations still on the server (Update database > Update file availability)'},
         {'field': 'lst', 'headerName': 'LST (h)', 'width': 105, ':valueFormatter': 'p => p.value?.toFixed(1)', **num},
         {'field': 'utc', 'headerName': 'UTC', 'width': 95, ':valueFormatter': TIME_JS},
         {'field': 'awst', 'headerName': 'AWST', 'width': 95, ':valueFormatter': TIME_JS},
@@ -2233,7 +2458,7 @@ def convert_argv(fields: list[Field], values: dict) -> list[str]:
 def tool_label(r: Run) -> str:
     """'Convert set614_2025-03-01' or 'Update database'."""
     if r.script == SPIDER:
-        return 'Check files on disk' if '--check-exists' in r.argv else 'Update database'
+        return 'Update file availability' if '--no-spider' in r.argv else 'Update database'
     return f'Convert {r.dir.parent.parent.name}'
 
 
@@ -2251,14 +2476,15 @@ async def sets_page():
     xlsx = db / 'calibration_sets.xlsx'
     # Filled by reload_if_new() once the page is sent: reading the workbook can outlast the page's 3 s response_timeout
     rows, details, by_id = [], {}, {}
-    view = {'set': None, 'run': None, 'n': 0, 'mtime': None, 'jobs': None}
+    # 'run': the job shown in the Job log, e.g. one picked in the reports page's Queue menu
+    view = {'set': None, 'run': STATE.pop('show_tool', None), 'n': 0, 'mtime': None}
     if PARSERS.get(CONVERT) is None:
         from mccs_data_qa.convert_set import build_parser
 
         PARSERS[CONVERT] = build_parser()
     fields = [f for f in form_fields(PARSERS[CONVERT]) if f.dest not in CONVERT_SET_ARGS]
     values = FORM_VALUES.setdefault(CONVERT, default_values(fields) | {'lossy': False, 'step': LOSSY_STEP})
-    spider = FORM_VALUES.setdefault(SPIDER, {'mode': 'new', 'all': False, 'upload': True})
+    spider = FORM_VALUES.setdefault(SPIDER, {'new': True, 'check': True, 'all': False, 'upload': True})
 
     def existing() -> set[str]:
         return {p.name for p in root.iterdir()} if root.is_dir() else set()
@@ -2327,8 +2553,7 @@ async def sets_page():
             f'--out-dir={root}',
             *convert_argv(fields, values),
         ]
-        r = enqueue_tool(conv, CONVERT, argv)
-        show_job(TOOL_RUNS.get(conv) or r)
+        show_job(enqueue_tool(conv, CONVERT, argv))
         refresh_rows()
 
     async def confirm_reconvert(row: dict, d: Path) -> bool:
@@ -2346,16 +2571,18 @@ async def sets_page():
 
     def update_db():
         d = root / '.update_db'  # Hidden from the folder browser, and outside db/ so it isn't uploaded
-        if TOOL_RUNS.get(d, Run(d, '', [], 0)).live or tool_queued(d):
+        if ((r := TOOL_RUNS.get(d)) and r.live) or tool_queued(d):
             ui.notify('A database update is already running or queued')
             return
+        if not (spider['new'] or spider['check']):
+            ui.notify('Nothing to update: tick Spider new folders or Update file availability')
+            return
         argv = [str(STATE['daq_dir']), f'--outdir={db}', '--analyse']
-        if spider['mode'] == 'check':
-            argv.append('--check-exists')
-        else:
-            argv += ['--no-skip-existing'] * spider['all']
+        argv += ['--no-spider'] * (not spider['new']) + ['--no-check-exists'] * (not spider['check'])
+        argv += ['--no-skip-existing'] * (spider['new'] and spider['all'])
         argv += ['--no-upload'] * (not spider['upload'])
-        show_job(TOOL_RUNS.get(d) or enqueue_tool(d, SPIDER, argv))
+        # Always a new job: TOOL_RUNS keeps finished runs, so `TOOL_RUNS.get(d) or ...` would never queue another
+        show_job(enqueue_tool(d, SPIDER, argv))
 
     async def on_cell(e):
         a = e.args
@@ -2373,7 +2600,6 @@ async def sets_page():
     def show_job(r: Run):
         view.update(run=r, n=0)
         log.clear()
-        jobs.refresh()
 
     @ui.refreshable
     def selected():
@@ -2414,44 +2640,8 @@ async def sets_page():
             data = [{k: fmt(k, o[k]) for k in keys} for o in obs]
             ui.table(columns=cols, rows=data).props('dense flat').classes('w-full')
 
-    @ui.refreshable
-    def jobs():
-        live = [r for r in TOOL_RUNS.values() if r.live]
-        done = sorted((r for r in TOOL_RUNS.values() if not r.live), key=lambda r: r.finished or 0, reverse=True)
-        items = live + TOOL_QUEUE + done[:N_RECENT]
-        if not items:
-            ui.label('No conversions or database updates since the UI started.').classes('text-xs text-grey-7')
-        for r in items:
-            status, color = tool_status(r)
-            sel = 'skao-selected' if view['run'] is r else ''
-            with ui.row().classes(f'w-full items-center no-wrap gap-1 px-1 rounded {sel}'):
-                ui.label(tool_label(r)).classes('grow text-sm cursor-pointer').on('click', lambda r=r: show_job(r))
-                ui.badge(status, color=color).props('rounded')
-                if r.live or r.finished:
-                    ui.label(r.elapsed).classes('text-xs text-grey-7')
-                if r.live:
-                    ui.button(icon='stop', color='negative', on_click=lambda r=r: cancel_run(r)).props(
-                        'flat dense size=sm'
-                    ).tooltip('Cancel')
-                elif r in TOOL_QUEUE:
-                    ui.button(
-                        icon='play_arrow', color='positive', on_click=lambda r=r: (run_tool_now(r), refresh_rows())
-                    ).props('flat dense size=sm').tooltip('Run now, alongside the running job')
-                    ui.button(
-                        icon='vertical_align_top',
-                        on_click=lambda r=r: r in TOOL_QUEUE
-                        and (TOOL_QUEUE.remove(r), TOOL_QUEUE.insert(0, r), refresh_rows()),
-                    ).props('flat dense size=sm').tooltip('Move to top')
-                    ui.button(
-                        icon='delete', color='negative', on_click=lambda r=r: (TOOL_QUEUE.remove(r), refresh_rows())
-                    ).props('flat dense size=sm').tooltip('Remove from the queue')
-
     def tick():
         refresh_rows()
-        state = (tuple(map(id, TOOL_QUEUE)), tuple((id(r), r.status) for r in TOOL_RUNS.values()))
-        if state != view['jobs']:
-            view['jobs'] = state
-            jobs.refresh()
         r = view['run']
         if r is None:
             return
@@ -2472,6 +2662,10 @@ async def sets_page():
         brand('SKA-Low UV reports')
         ui.label('Calibration browser').classes('text-subtitle1 opacity-80')
         ui.space()
+        queue_menu(
+            lambda r: (STATE.update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
+            show_job,
+        )
         reviewer_chip()
 
     with ui.column().classes('w-full gap-3'):
@@ -2515,16 +2709,14 @@ async def sets_page():
                         f'Runs mccs-spider on {STATE["daq_dir"]}, then mccs-analyse, rewriting {db}/latest.csv '
                         'and calibration_sets.xlsx. The table reloads when it finishes.'
                     ).classes('text-xs text-grey-7')
-                    ui.toggle({'new': 'Spider new folders', 'check': 'Check files still exist'}).bind_value(
-                        spider, 'mode'
-                    ).props('dense no-caps')
-                    ui.label(
-                        'Check files still exist spiders nothing new: it re-checks which observations in '
-                        'latest.csv are still on the server, for the On disk column.'
-                    ).classes('text-xs text-grey-7').bind_visibility_from(spider, 'mode', value='check')
+                    ui.checkbox('Spider new folders').bind_value(spider, 'new')
                     ui.switch('Re-spider every folder (slow)').bind_value(spider, 'all').bind_visibility_from(
-                        spider, 'mode', value='new'
-                    )
+                        spider, 'new'
+                    ).classes('ml-8')
+                    ui.checkbox('Update file availability').bind_value(spider, 'check')
+                    ui.label(
+                        'Re-checks which observations in latest.csv are still on the server, for the On disk column.'
+                    ).classes('text-xs text-grey-7 ml-8')
                     ui.switch('Upload to acacia (rclone)').bind_value(spider, 'upload')
                     ui.button(
                         'Update now', icon='play_arrow', on_click=lambda: (db_menu.close(), update_db())
@@ -2555,11 +2747,10 @@ async def sets_page():
             with ui.card().props('flat bordered').classes('w-1/2'):
                 selected()
             with ui.card().props('flat bordered').classes('w-1/2'):
-                ui.label('Jobs').classes('eyebrow')
-                ui.label('Conversions and database updates run one at a time, alongside the reports.').classes(
-                    'text-xs text-grey-7'
-                )
-                jobs()
+                ui.label('Job log').classes('eyebrow')
+                ui.label(
+                    'Pick a conversion or database update from Queue. They run one at a time, alongside the reports.'
+                ).classes('text-xs text-grey-7')
                 job_title = ui.label('No job selected').classes('text-subtitle1 mt-2')
                 with ui.row().classes('w-full items-center no-wrap'):
                     cmd = ui.label().classes('font-mono text-xs break-all grow')

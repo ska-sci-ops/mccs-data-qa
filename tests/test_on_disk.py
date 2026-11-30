@@ -5,7 +5,7 @@ from mccs_data_qa.reports import report_ui
 
 
 def test_on_disk(tmp_path):
-    """ --check-exists marks rows whose files are gone; the set counts them; Convert is off when none are left. """
+    """ --no-spider re-checks and marks rows whose files are gone; the set counts them; Convert is off when none are left. """
     daq, db = tmp_path / 'daq', tmp_path / 'db'
     (daq / 'eb-a' / 'ska-low-mccs' / 'pb-1').mkdir(parents=True)  # eb-b has been deleted
     db.mkdir()
@@ -16,9 +16,14 @@ def test_on_disk(tmp_path):
     ]
     pd.DataFrame(rows).to_csv(db / 'latest.csv', index=False)
 
-    cli.run_spider(str(daq), outdir=str(db), check_only=True, max_workers=2)
+    cli.run_spider(str(daq), outdir=str(db), spider=False, max_workers=2)
     df = pd.read_csv(db / 'latest.csv')
     assert dict(zip(df['Observation ID'], df['on_disk'])) == {'eb-a': True, 'eb-b': False}
+
+    # --no-check-exists keeps each row's last check, even once its files are back
+    (daq / 'eb-b' / 'ska-low-mccs' / 'pb-1').mkdir(parents=True)
+    cli.run_spider(str(daq), outdir=str(db), spider=False, check_exists=False, max_workers=2)
+    assert pd.read_csv(db / 'latest.csv')['on_disk'].tolist() == [True, False]
 
     summary, detail = analyse.calibration_sets(analyse.add_derived(df))
     assert summary['On disk'].tolist() == [1]

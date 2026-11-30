@@ -353,7 +353,7 @@ def obs_paths(df: pd.DataFrame, datapath: str) -> list:
 
 
 def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_workers: int=8,
-               check_only: bool=False):
+               spider: bool=True, check_exists: bool=True):
     """ Run the spider script to create a CSV file.
 
     Loops through execution block directories in datapath.
@@ -368,12 +368,14 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
                      The per-observation work is I/O-bound (HDF5/YAML reads,
                      stat calls), so a thread pool overlaps that I/O instead
                      of processing one folder at a time. Defaults to 8.
-        check_only: If True, spider no new folders: only re-check which rows of
-                    latest.csv are still on disk (the on_disk column, which every
-                    run refreshes) and re-save.
+        spider: If False, spider no new folders: only work on the rows of
+                latest.csv (e.g. to refresh on_disk) and re-save.
+        check_exists: If False, skip re-checking which rows are still on disk:
+                      new rows are marked on disk (they were just read) and
+                      existing rows keep their last check.
     """
-    skip_existing = skip_existing or check_only  # The check needs latest.csv's rows
-    logger.info(f"{'Checking files in' if check_only else 'Spidering'} {datapath}...")
+    skip_existing = skip_existing or not spider  # Without spidering, latest.csv's rows are all there is
+    logger.info(f"{'Spidering' if spider else 'Checking files in'} {datapath}...")
     # Match both the old eb-t<date>-<seq> folders and the newer
     # short-alphanumeric eb-<id> folders (e.g. eb-18jjem39q2h9).
     obslist = sorted(glob.glob(f"{datapath}/eb-*"))
@@ -418,7 +420,7 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
     # Filter out already-spidered folders up front (this is what actually
     # keeps a daily incremental run fast -- everything below only ever runs
     # against the handful of new folders, not the whole archive).
-    todo = [] if check_only else [obs for obs in obslist if os.path.basename(obs) not in existing_ids]
+    todo = [] if not spider else [obs for obs in obslist if os.path.basename(obs) not in existing_ids]
     n_skipped = len(obslist) - len(todo)
     if n_skipped:
         logger.debug(f"Skipping {n_skipped} already-spidered folders")
@@ -460,9 +462,13 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
         logger.warning("No observations found (new or existing); nothing to save.")
         return
 
-    # Which rows' files are still on the server (data gets deleted). One stat per row, threaded as above
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        df['on_disk'] = list(pool.map(os.path.isdir, obs_paths(df, datapath)))
+    if check_exists or 'on_disk' not in df:
+        # Which rows' files are still on the server (data gets deleted). One stat per row, threaded as above
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            df['on_disk'] = list(pool.map(os.path.isdir, obs_paths(df, datapath)))
+    else:
+        # ponytail: new rows were just read off disk; old rows keep their last check until the next one
+        df['on_disk'] = df['on_disk'].astype(object).fillna(True).astype(str).str.lower() == 'true'
     logger.info(f"{int(df['on_disk'].sum())} of {len(df)} rows on disk")
 
     filename = datetime.now().strftime(f"{outdir}/%Y-%m-%d.csv")
@@ -481,8 +487,10 @@ def main(argv=None):
     parser.add_argument("--no-upload", dest="upload", action="store_false", help="skip the rclone upload")
     parser.add_argument("--analyse", action="store_true",
                         help="then build the analysis and calibration_sets workbooks (mccs-analyse) before the upload")
-    parser.add_argument("--check-exists", action="store_true",
-                        help="spider no new folders: only re-check which rows of latest.csv are still on disk")
+    parser.add_argument("--no-spider", dest="spider", action="store_false",
+                        help="spider no new folders: only work on the rows already in latest.csv")
+    parser.add_argument("--no-check-exists", dest="check_exists", action="store_false",
+                        help="don't re-check which rows of latest.csv are still on disk")
     args = parser.parse_args(argv)
 
     # Set up logging here, not on import: importing must not reset handlers other libraries keep ids for
@@ -492,7 +500,7 @@ def main(argv=None):
     os.makedirs(args.outdir, exist_ok=True)
     logger.add(f"{args.outdir}/loguru_{now_str}.log", format="<level>{level}</level> | {message}", level="INFO")
     run_spider(args.datapath, outdir=args.outdir, skip_existing=args.skip_existing, max_workers=args.max_workers,
-               check_only=args.check_exists)
+               spider=args.spider, check_exists=args.check_exists)
 
     if args.analyse:
         from .analyse import main as analyse

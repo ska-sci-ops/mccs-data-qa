@@ -56,8 +56,14 @@ mccs-report-ui --root sweeps --db db [--daq-dir /home/jovyan/daq-data]
 then open **Calibration browser** in the header. It lists every set in `db/calibration_sets.xlsx`, with
 per-column filters, a search box, CSV export, the set QA marked in the report UI, and a Convert button per
 row. Conversions go into `--root` with the Convert options. **Update database** runs `mccs-spider --analyse`
-(spider, then `mccs-analyse`, then the acacia upload, which a switch can turn off) and reloads the table.
-These jobs run one at a time, alongside the reports.
+(spider, then `mccs-analyse`, then the acacia upload, which a switch can turn off) and reloads the table. Its
+checkboxes pick **Spider new folders** and/or **Update file availability** (re-check which observations are still
+on the server, for the On disk column; `--no-spider` / `--no-check-exists` on the command line). These jobs run
+one at a time, alongside the reports, and show with them in the header's **Queue** menu on both pages.
+
+A set's **Set** tab has **Delete reports** (keeps the data, conversion log and set QA mark) and **Delete set**
+(the whole folder; type its name to confirm). Both only work on sets inside `--root` with nothing running or
+queued on them.
 
 A Set ID is the set's UTC date and LST, `yyyymmdd` then LST in 0.1 hr (2026-09-15 at LST 14.4 is
 `20260915144`, converted into `set_2026-09-15_144/`), so deleting or adding data never renumbers other
