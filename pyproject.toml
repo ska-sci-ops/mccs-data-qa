@@ -26,7 +26,7 @@ notebook = ["ipywidgets"]
 reports = [
     "ska-ost-low-uv[postx] @ git+https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git@main ; python_version >= '3.12'",
     # MCCS station calibration solver (SFT GSM/SUN/SUN_FAST); its ska-sdp-* deps are on the SKAO index below
-    "ska-low-mccs-calibration @ git+https://gitlab.com/dancpr/ska-low-mccs-calibration.git@eep-spherical-harmonics ; python_version >= '3.12'",
+    "ska-low-mccs-calibration @ git+https://gitlab.com/dancpr/ska-low-mccs-calibration.git@dev-combined ; python_version >= '3.12'",
     # Fixed and faster solvers, incl. the jones_substitution polarised solve (--leakage solve)
     "ska-sdp-func-python @ git+https://gitlab.com/dancpr/ska-sdp-func-python.git@aiv-000-solver-fix-and-optimise ; python_version >= '3.12'",
     "nicegui>=3 ; python_version >= '3.12'",

@@ -3188,7 +3188,7 @@ requires-dist = [
     { name = "psutil", marker = "python_full_version >= '3.12' and extra == 'reports'", specifier = ">=7.2.2" },
     { name = "pyyaml" },
     { name = "scipy", marker = "python_full_version >= '3.12' and extra == 'reports'" },
-    { name = "ska-low-mccs-calibration", marker = "python_full_version >= '3.12' and extra == 'reports'", git = "https://gitlab.com/dancpr/ska-low-mccs-calibration.git?rev=eep-spherical-harmonics" },
+    { name = "ska-low-mccs-calibration", marker = "python_full_version >= '3.12' and extra == 'reports'", git = "https://gitlab.com/dancpr/ska-low-mccs-calibration.git?rev=dev-combined" },
     { name = "ska-ost-low-uv", extras = ["postx"], marker = "python_full_version >= '3.12' and extra == 'reports'", git = "https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git?rev=main" },
     { name = "ska-sdp-func-python", marker = "python_full_version >= '3.12' and extra == 'reports'", git = "https://gitlab.com/dancpr/ska-sdp-func-python.git?rev=aiv-000-solver-fix-and-optimise" },
     { name = "tqdm" },
@@ -6126,7 +6126,7 @@ wheels = [
 [[package]]
 name = "ska-low-mccs-calibration"
 version = "1.5.1"
-source = { git = "https://gitlab.com/dancpr/ska-low-mccs-calibration.git?rev=eep-spherical-harmonics#c240fb6189ae1d0828118da3b6a6e14c25b3e92b" }
+source = { git = "https://gitlab.com/dancpr/ska-low-mccs-calibration.git?rev=dev-combined#aae03b6839008783b3866e3fb72b3c48c87aba85" }
 dependencies = [
     { name = "astropy", version = "8.0.1", source = { registry = "https://pypi.org/simple" } },
     { name = "ducc0" },
