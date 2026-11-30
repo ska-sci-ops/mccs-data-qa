@@ -1744,11 +1744,13 @@ def index():
             for w in (src_set, src_run, name):
                 w.classes('w-full')
 
-            def on_set():
-                src_run.set_options(sets[src_set.value], value=sets[src_set.value][0])
-
             def on_pick():
                 name.set_value(f'{src_run.value}_from_{Path(src_set.value).name}' if src_run.value else '')
+
+            def on_set():
+                src_run.set_options(sets[src_set.value], value=sets[src_set.value][0])
+                # Same run name in the new set fires no change event, so refresh the name here too
+                on_pick()
 
             src_set.on_value_change(on_set)
             src_run.on_value_change(on_pick)
