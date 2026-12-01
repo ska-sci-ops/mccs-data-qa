@@ -33,3 +33,19 @@ def test_on_disk(tmp_path):
     assert report_ui.set_row_state(row | {'on_disk': 0}, set())['action'] == 'missing'
     assert report_ui.set_row_state(row | {'on_disk': 1}, set())['action'] == 'convert'
     assert report_ui.set_row_state(row | {'on_disk': None}, set())['action'] == 'convert'
+
+
+def test_spider_finds_new_pb_in_known_eb(tmp_path):
+    """ A PB added to an EB after that EB was spidered is still picked up; known PBs are not re-read. """
+    daq, db = tmp_path / 'daq', tmp_path / 'db'
+    for pb in ('1792857000000', '1792857663616'):
+        d = daq / 'eb-a' / 'ska-low-mccs' / pb / 'correlator_data'
+        d.mkdir(parents=True)
+        (d / 'correlation_burst_128_20261127_19808_0.hdf5').write_bytes(b'')  # unreadable: row kept with an error
+    db.mkdir()
+    pd.DataFrame([{'Observation ID': 'eb-a', 'pb-id': '1792857000000', 'Mode': 'correlator'}]).to_csv(
+        db / 'latest.csv', index=False)
+
+    cli.run_spider(str(daq), outdir=str(db), max_workers=2)
+    df = pd.read_csv(db / 'latest.csv', dtype={'pb-id': str})
+    assert df['pb-id'].tolist() == ['1792857000000', '1792857663616']

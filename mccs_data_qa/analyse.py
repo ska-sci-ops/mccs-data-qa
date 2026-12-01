@@ -77,8 +77,9 @@ def set_id(date, lst) -> int:
 def calibration_sets(df: pd.DataFrame):
     """ Group correlator sweeps taken on the same UTC day at the same LST (0.1 hr, as in the CSV).
 
-    A set is >= 2 observations, typically different stations sweeping simultaneously
-    (a calibration run). An observation is failed if QA == 'Failed' or spider recorded an error.
+    A set is usually several stations sweeping simultaneously (a calibration run); a group of one observation
+    is a single-station run (Observations == 1), hidden by default in the report UI.
+    An observation is failed if QA == 'Failed' or spider recorded an error.
     Returns (summary, detail) DataFrames.
     """
     sw = df[(df['Mode'] == 'correlator') & (df['Sub-mode'] == 'sweep')].copy()
@@ -91,8 +92,7 @@ def calibration_sets(df: pd.DataFrame):
     sw = sw.dropna(subset=['Date (UTC)', 'LST (hr)'])
 
     keys = ['Date (UTC)', 'LST (hr)']
-    sw['n_in_set'] = sw.groupby(keys)['Observation ID'].transform('size')
-    sw = sw[sw['n_in_set'] >= 2].sort_values(keys + ['Station ID'])
+    sw = sw.sort_values(keys + ['Station ID'])
     sw['Set ID'] = [set_id(d, l) for d, l in zip(sw['Date (UTC)'], sw['LST (hr)'])]
     sw['Status'] = sw['Failed'].map({True: 'FAILED', False: 'OK'})
 
@@ -134,7 +134,9 @@ def write_calibration_report(df: pd.DataFrame, out: str):
             ws.conditional_format(1, 0, len(t), len(t.columns) - 1,
                                   {'type': 'formula', 'criteria': f'=${chr(65 + col)}2="FAILED"', 'format': red})
     os.replace(tmp, out)
-    print(f"Wrote {out}: {len(summary)} sets, {int((summary['Status'] == 'FAILED').sum())} with failures")
+    multi = summary['Observations'] > 1
+    print(f"Wrote {out}: {int(multi.sum())} sets, {int((summary['Status'][multi] == 'FAILED').sum())} with failures; "
+          f"{int((~multi).sum())} single-station runs")
 
 
 def main(csv='db/latest.csv', out='db/observation_log_analysis.xlsx', cal_out='db/calibration_sets.xlsx'):

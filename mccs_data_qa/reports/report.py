@@ -16,7 +16,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 from jinja2 import Environment, FileSystemLoader
 from loguru import logger
-from mccs_data_qa.reports.mccs_cal import MCCS_CAL, MCCS_EEPS, mccs_cal_problem, mccs_calibrate_channel
+from mccs_data_qa.reports.mccs_cal import (
+    MCCS_CAL,
+    MCCS_EEPS,
+    is_grid_eep,
+    mccs_cal_problem,
+    mccs_calibrate_channel,
+)
 
 from ska_ost_low_uv.io import read_uvx
 from ska_ost_low_uv.postx.aeps.eep_models import EEP_DIR_ENV, _eep_path
@@ -63,7 +69,8 @@ def _beams() -> dict:
     """
     aeps = [p.stem for p in Path(get_resource_path('postx/data/aeps')).glob('*.h5') if '_jones' not in p.stem]
     eep_dir = os.environ.get(EEP_DIR_ENV)
-    eeps = [p.stem for p in Path(eep_dir).glob('*.h5')] if eep_dir else []
+    # Gridded EEPs are MCCS-solver only (--mccs-eep gridded-*): the postx EEP beam reads spherical-harmonic files
+    eeps = [p.stem for p in Path(eep_dir).glob('*.h5') if not is_grid_eep(p)] if eep_dir else []
     beams = {f'aep-{n.removeprefix("ska_low_")}': {'aep': n} for n in aeps}
     beams |= {f'eep-{n.removeprefix("ska_low_")}': {'eep': n} for n in eeps}
     return dict(sorted(beams.items()))
@@ -159,8 +166,8 @@ def base_parser(
             choices=list(MCCS_EEPS),
             default='regular',
             help='EEPs for mccs-gsm and mccs-sun: regular: the solver\'s npz files from $EEP_PATH '
-            f'({os.environ.get("EEP_PATH", "unset")}); compressed-<name>: spherical-harmonic <name>.h5 from '
-            f'${EEP_DIR_ENV} ({os.environ.get(EEP_DIR_ENV, "unset")})',
+            f'({os.environ.get("EEP_PATH", "unset")}); compressed-<name>: spherical-harmonic <name>.h5, '
+            f'gridded-<name>: gridded <name>_grid.h5, both from ${EEP_DIR_ENV} ({os.environ.get(EEP_DIR_ENV, "unset")})',
         )
     add_suncal_args(cal)
     return p

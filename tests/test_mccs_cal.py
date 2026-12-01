@@ -81,3 +81,20 @@ def test_eep_missing_flags_channels_far_from_any_eep(tmp_path, monkeypatch):
     f = [244.5, 247.5, 262.0, 276.5, 277.5]
     assert mccs_cal.eep_missing(f, 'compressed-feko').tolist() == [False, False, True, True, False]
     assert not mccs_cal.eep_missing(f, 'regular').any()
+
+
+def test_gridded_eeps(tmp_path, monkeypatch):
+    # A gridded file as hdf5_to_eep_grid.py writes it: dataset "grid", frequencies in Hz
+    import h5py
+
+    with h5py.File(tmp_path / 'ska_low_feko_grid.h5', 'w') as h5:
+        h5['grid'] = np.zeros((2, 1, 1, 1, 1), 'float32')
+        h5['coords/frequency'] = np.array([100.0, 200.0]) * 1e6
+    with h5py.File(tmp_path / 'ska_low_harp.h5', 'w') as h5:
+        h5['alm'] = np.zeros((1, 1, 1), 'int32')
+    monkeypatch.setenv('POSTX_EEP_DIR', str(tmp_path))
+    monkeypatch.setattr(mccs_cal, 'MCCS_EEPS', mccs_cal._mccs_eeps())
+    assert list(mccs_cal.MCCS_EEPS) == ['regular', 'gridded-feko', 'compressed-harp']
+    assert mccs_cal.eep_kwargs('gridded-feko')['eep_filebase'] == 'ska_low_feko_grid'
+    assert mccs_cal.mccs_cal_problem('mccs-sun', 'gridded-feko') == ''
+    assert mccs_cal.eep_missing([101, 150, 199], 'gridded-feko').tolist() == [False, True, False]

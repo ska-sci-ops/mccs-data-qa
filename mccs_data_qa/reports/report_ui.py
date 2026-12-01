@@ -274,7 +274,7 @@ TOOL_QUEUE: list[Run] = []  # Not started yet
 FORM_VALUES: dict[str, dict] = {}
 PARSERS: dict = {}
 # Browsed folder and selected set, kept across page reloads; db and DAQ folders for the sets page
-STATE = {'dir': DEFAULT_ROOT, 'set': None, 'root': DEFAULT_ROOT, 'db': Path('db'), 'daq_dir': Path('/home/jovyan/daq-data')}
+STATE = {'dir': DEFAULT_ROOT, 'set': None, 'filter': '', 'root': DEFAULT_ROOT, 'db': Path('db'), 'daq_dir': Path('/home/jovyan/daq-data')}
 
 
 def reviewer() -> str:
@@ -491,6 +491,49 @@ def save_set_qa(setdir: Path, status: str | None, note: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     mark = {'status': status, 'note': note, 'by': reviewer(), 'updated': time.time()}
     path.write_text(json.dumps(mark, indent=1))
+
+
+def tags_path() -> Path:
+    """File of all sets' tags, {set folder name: [tag, ...]}: in the db folder, so unconverted sets can be tagged
+    and tags survive Delete set and re-conversion."""
+    return STATE['db'] / 'set_tags.json'
+
+
+@functools.lru_cache(maxsize=2)
+def _read_tags(path: Path, mtime: int) -> dict[str, list[str]]:
+    """Tags file contents (cached per file version, as the grid reads it every tick)."""
+    return read_json(path)
+
+
+def all_set_tags() -> dict[str, list[str]]:
+    """{set folder name: [tag, ...]}, or {} before anything is tagged."""
+    path = tags_path()
+    return _read_tags(path, path.stat().st_mtime_ns) if path.exists() else {}
+
+
+def set_tags(name: str) -> list[str]:
+    """Tags of the set in the folder of this name, without their '#'."""
+    return all_set_tags().get(name, [])
+
+
+def all_tags() -> list[str]:
+    """Every tag in use, for autocomplete."""
+    return sorted({t for tags in all_set_tags().values() for t in tags})
+
+
+def save_set_tags(name: str, tags: list[str]):
+    """Write the tags of the set in the folder of this name: '#DCP night' is stored as 'dcp-night'."""
+    # ponytail: read-modify-write without a lock, fine for the one UI process; add a lock if several write
+    # Letters, digits, - and _ only: the grid renders tags as HTML
+    clean = sorted({re.sub(r'[^\w-]', '', '-'.join(t.lower().split())) for t in tags} - {''})
+    data = dict(all_set_tags())  # Copy: the cached dict must not change
+    if clean:
+        data[name] = clean
+    else:
+        data.pop(name, None)
+    path = tags_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1, sort_keys=True))
 
 
 def set_argv(job: Job) -> list[str]:
@@ -1103,6 +1146,46 @@ async def ask_reviewer() -> bool:
     return bool(initials)
 
 
+def matches(query: str, text: str) -> bool:
+    """Whether every word of a search is in text, ignoring case: 'dcp 2026-07' finds a set by tag and date."""
+    text = text.lower()
+    return all(w in text for w in query.lower().split())
+
+
+def search_input(placeholder: str, value: str = ''):
+    """Dense search box with a clear button."""
+    box = ui.input(placeholder=placeholder, value=value).props('dense clearable')
+    with box.add_slot('prepend'):
+        ui.icon('search', size='xs')
+    return box
+
+
+def search_table(columns: list[dict], rows: list[dict]):
+    """Dense table with a search box above it, keeping the rows with the text in any column."""
+    box = search_input('Search the table').classes('w-64')
+    return ui.table(columns=columns, rows=rows).props('dense flat').classes('w-full').bind_filter_from(box, 'value')
+
+
+def tag_select(name: str, on_change=None):
+    """Chips editor of the tags of the set in the folder of this name, offering the tags in use. Saves on change."""
+
+    def save(e):
+        save_set_tags(name, e.value or [])
+        if set_tags(name) != sorted(e.value or []):
+            # Show the stored form, e.g. 'dcp-night' for '#DCP night'. ponytail: chips are tracked by option index,
+            # so a tag typed within a round trip of this swap is lost; normalise client-side if that bites
+            sel.set_options(all_tags(), value=set_tags(name))
+        if on_change:
+            on_change()
+
+    sel = ui.select(
+        all_tags(), value=set_tags(name), label='Tags', multiple=True, with_input=True,
+        new_value_mode='add-unique', on_change=save,
+    ).props('dense use-chips hide-dropdown-icon').classes('w-full')
+    sel.tooltip('Type a tag, e.g. dcp-night-comparison, and press Enter')
+    return sel
+
+
 def reviewer_chip():
     """Header button showing the reviewer's initials, highlighted when unset, with a menu to change them."""
     store = app.storage.user
@@ -1396,6 +1479,8 @@ def index():
             ui.button(icon='table_view', on_click=show_set_table).props('flat dense').tooltip(
                 'Show the sets in this folder as a table'
             )
+        # Kept in STATE, so refreshing the list (a tag or QA edit) or browsing keeps the search
+        query = search_input('Search: a name, date or #tag', STATE['filter']).classes('w-full')
         if not d.is_dir():
             ui.label('Not a folder').classes('text-negative')
             return
@@ -1405,12 +1490,15 @@ def index():
             (p for p in d.iterdir() if p.is_dir() and not p.name.startswith('.')),
             key=lambda p: station_key(p.name),
         )
+        items = []  # (item, its searchable text)
         with ui.list().props('dense separator').classes('w-full'):
             for p in subdirs:
                 is_set = (p / SET_YAML).exists()
+                tags = set_tags(p.name) if is_set else []
                 with ui.item(on_click=lambda p=p: browse(p)).classes(
                     'skao-selected' if p == STATE['set'] else ''
-                ):
+                ) as item:
+                    items.append((item, ' '.join([p.name, *(f'#{t}' for t in tags)])))
                     # Quasar's 56px avatar column leaves too little room for the name beside 5 report icons
                     with ui.item_section().props('avatar').style('min-width: 36px'):
                         if is_set:
@@ -1420,7 +1508,9 @@ def index():
                             ui.icon('folder', color='grey')
                     with ui.item_section():
                         # Truncate rather than run under the report icons
-                        ui.label(p.name).classes('ellipsis').tooltip(p.name)
+                        label = ui.label(p.name).classes('ellipsis')
+                        if tags:
+                            label.tooltip(' '.join(f'#{t}' for t in tags))
                     done = [n for n in SCRIPTS if (run_dir(p, n) / 'index.html').exists()] if is_set else []
                     if done:
                         with ui.item_section().props('side'), ui.row().classes('gap-1 no-wrap'):
@@ -1430,6 +1520,19 @@ def index():
                                 ).tooltip(f'Open the {INFO[n][1]} report').on(
                                     'click.stop', lambda p=p, n=n: open_report(p, n)
                                 )
+        none = ui.label('No folders match').classes('text-xs text-grey-7 q-pa-sm')
+
+        def search():
+            # Hide rather than refresh, so the box keeps its focus while typing
+            STATE['filter'] = query.value or ''
+            shown = 0
+            for item, text in items:
+                item.set_visibility(matches(STATE['filter'], text))
+                shown += item.visible
+            none.set_visibility(bool(items) and not shown)
+
+        query.on_value_change(search)
+        search()
 
     @ui.refreshable
     def set_info():
@@ -1441,6 +1544,7 @@ def index():
         from mccs_data_qa.reports.report import station_key
 
         mark_row('Set QA', SET_QA, read_json(set_qa_path(s)), lambda status, note: save_set_qa(s, status, note))
+        tag_select(s.name, on_change=folder.refresh)  # The folder list shows tags on hover
         meta = read_set(s)
         ui.label(f'Calibration set {meta.get("set_id", "?")}').classes('eyebrow')
         ui.label(s.name).classes('text-h6')
@@ -1467,14 +1571,14 @@ def index():
                 }
                 for d in details
             ]
-            ui.table(columns=cols, rows=rows).props('dense flat').classes('w-full')
+            search_table(cols, rows)
         files = sorted(meta.get('filelist') or [], key=lambda f: station_key(str(f.get('station_id', ''))))
         if files:
             ui.label('Files').classes('eyebrow mt-4')
             keys = ['station_id', 'observation_id', 'status', 'file']
             cols = [{'name': k, 'label': k, 'field': k, 'align': 'left'} for k in keys]
             rows = [{k: str(f.get(k, '')) for k in keys} for f in files]
-            ui.table(columns=cols, rows=rows).props('dense flat').classes('w-full')
+            search_table(cols, rows)
         # Checked again on click and after the confirmation, as runs start and finish meanwhile
         outside = '' if STATE['root'].resolve() in s.resolve().parents else f'Only sets inside {STATE["root"]} can be deleted.'
         with ui.row().classes('w-full justify-end gap-2 mt-4'):
@@ -2134,6 +2238,10 @@ def index():
     with ui.dialog() as set_table_dialog, ui.card().style('width: min(900px, 95vw); max-width: none'):
         with ui.row().classes('w-full items-center no-wrap'):
             set_table_title = ui.label().classes('text-subtitle1 grow')
+            # Same quick filter as the Calibration browser: any column, and '#tag' finds a tag
+            search_input('Search: a set, date or #tag').classes('w-72').on_value_change(
+                lambda e: set_table.run_grid_method('setGridOption', 'quickFilterText', e.value or '')
+            )
             ui.button(icon='close', on_click=set_table_dialog.close).props('flat dense round')
         set_table = ui.aggrid(
             {**GRID_OPTIONS, 'columnDefs': folder_columns(), 'rowData': [], ':getRowId': 'p => p.data.folder'},
@@ -2276,6 +2384,9 @@ REPORTS_JS = f"""p => {{
     `<span class="material-icons" title="${{info[n][1]}}">${{info[n][0]}}</span>`).join('') + '</span>' : '';
 }}"""
 TIME_JS = "p => p.value ? p.value.slice(11, 16) : ''"
+TAGS_JS = f"""p => (p.value || []).map(t => {_chip("'#E8E3F0'", "'#' + t")}).join(' ')"""
+# '#a #b', so the search box and the column filter find '#dcp-night-comparison' as well as 'dcp-night'
+TAGS_TEXT_JS = "p => (p.data.tags || []).map(t => '#' + t).join(' ')"
 # Date filter on ISO strings: compare their date part with the picked local midnight
 DATE_FILTER = """{comparator: (f, v) => { if (!v) return -1; const d = new Date(v.slice(0, 10) + 'T00:00:00');
   return d < f ? -1 : d > f ? 1 : 0; }, buttons: ['clear'], inRangeInclusive: true}"""
@@ -2313,6 +2424,9 @@ def set_columns() -> list[dict]:
             ':valueFormatter': "p => p.value ? p.value.slice(0, 10) : ''",
         },
         {'field': 'qa', 'headerName': 'Set QA', 'width': 160, 'tooltipField': 'qa_tip', ':cellRenderer': QA_JS},
+        {'field': 'tags', 'headerName': 'Tags', 'width': 200, ':cellRenderer': TAGS_JS, 'filter': 'agTextColumnFilter',
+         ':filterValueGetter': TAGS_TEXT_JS, ':getQuickFilterText': TAGS_TEXT_JS, ':tooltipValueGetter': TAGS_TEXT_JS,
+         'headerTooltip': 'Tags of the set: click a set and edit them in the panel below'},
         {'field': 'reports', 'headerName': 'Reports', 'width': 130, ':cellRenderer': REPORTS_JS,
          'headerTooltip': 'Reports run on the set; click to open the set in the report UI'},
         {'field': 'status', 'headerName': 'Status', 'width': 105, ':cellRenderer': STATUS_JS},
@@ -2337,6 +2451,7 @@ def folder_columns() -> list[dict]:
     return [
         {'field': 'name', 'headerName': 'Set', 'flex': 1, 'minWidth': 190, 'sort': 'desc'},
         cols['qa'],
+        cols['tags'],
         cols['reports'],
         cols['lst'],
         {
@@ -2377,7 +2492,8 @@ def load_sets(xlsx: Path, root: Path) -> tuple[list[dict], dict[int, list[dict]]
     if not xlsx.exists():
         return [], {}
     rows, details = _read_sets(xlsx, xlsx.stat().st_mtime)
-    rows = [r | {'folder': set_folder(root, r['set_id'], r['date'])} | set_row_state(r, set()) for r in rows]
+    rows = [r | {'folder': set_folder(root, r['set_id'], r['date'], r.get('n_obs') == 1)} for r in rows]
+    rows = [r | set_row_state(r, set()) for r in rows]  # After the folder: the state (tags) needs it
     return rows, details
 
 
@@ -2392,7 +2508,7 @@ def tool_queued(d: Path) -> int | None:
 
 
 def set_row_state(row: dict, existing: set[str]) -> dict:
-    """The parts of a set's grid row that change: action, set QA (+ tooltip) and reports.
+    """The parts of a set's grid row that change: action, set QA (+ tooltip), reports and tags.
 
     Args:
         row (dict): Grid row, with 'folder'.
@@ -2402,6 +2518,7 @@ def set_row_state(row: dict, existing: set[str]) -> dict:
     st = {'action': 'convert', 'qa': '', 'qa_tip': 'Not converted', 'reports': []}
     if d is None:
         return st
+    st['tags'] = set_tags(d.name)  # Unconverted sets can be tagged too
     conv = convert_dir(d)
     r = TOOL_RUNS.get(conv)
     if pos := tool_queued(conv):
@@ -2437,7 +2554,7 @@ def folder_set_row(p: Path) -> dict:
     return {
         'name': p.name,
         'folder': str(p),
-        **{k: st[k] for k in ('qa', 'qa_tip', 'reports')},
+        **{k: st[k] for k in ('qa', 'qa_tip', 'reports', 'tags')},
         'lst': set_id % 1000 / 10 if isinstance(set_id, int) else None,  # Set ID = yyyymmdd * 1000 + LST in 0.1 hr
         'day': ('Day' if 'Day' in days else 'Night') if days else '',
         'n_obs': len(details),
@@ -2492,17 +2609,20 @@ async def sets_page():
         return {p.name for p in root.iterdir()} if root.is_dir() else set()
 
     def refresh_rows():
-        """Push the rows whose action, QA or reports changed, keeping the grid's filters, sort and scroll."""
+        """Push the rows whose action, QA, reports or tags changed, keeping the grid's filters, sort and scroll."""
         names = existing()
-        changed = []
+        changed, panel = [], False
         for r in rows:
             st = set_row_state(r, names)
-            if any(r[k] != v for k, v in st.items()):
+            diff = {k for k, v in st.items() if r[k] != v}
+            if diff:
                 r.update(st)
                 changed.append(r)
+                # The panel's tag editor shows its own edits: rebuilding it would drop the focus mid-typing
+                panel |= r['set_id'] == view['set'] and bool(diff - {'tags'})
         if changed:
             grid.run_grid_method('applyTransaction', {'update': changed})
-        if view['set'] is not None and view['set'] in {r['set_id'] for r in changed}:
+        if panel:
             selected.refresh()
 
     async def reload_if_new():
@@ -2613,7 +2733,7 @@ async def sets_page():
             return
         d = Path(row['folder'])
         converted = (d / SET_YAML).exists()
-        ui.label(f'Calibration set {row["set_id"]}').classes('eyebrow')
+        ui.label(f'Calibration {"run" if row.get("n_obs") == 1 else "set"} {row["set_id"]}').classes('eyebrow')
         with ui.row().classes('w-full items-center gap-2'):
             lst = f'LST {row["lst"]:.1f} h' if row.get('lst') is not None else ''
             title = ' · '.join(x for x in ((row.get('date') or '')[:10], lst, row.get('day')) if x)
@@ -2634,13 +2754,14 @@ async def sets_page():
                 'unelevated dense no-caps'
             ).set_enabled(bool(label))
         ui.label(str(d) + ('' if converted else '  (not converted)')).classes('text-xs text-grey-7 font-mono')
+        tag_select(d.name, on_change=refresh_rows)  # Grid row now, not on the next tick
         obs = details.get(row['set_id'], [])
         if obs:
             keys = list(obs[0])
             cols = [{'name': k, 'label': k, 'field': k, 'align': 'left', 'sortable': True} for k in keys]
             fmt = lambda k, v: '' if v is None else str(v)[:19].replace('T', ' ') if k == 'UTC Start' else str(v)  # noqa: E731
             data = [{k: fmt(k, o[k]) for k in keys} for o in obs]
-            ui.table(columns=cols, rows=data).props('dense flat').classes('w-full')
+            search_table(cols, data)
 
     def tick():
         refresh_rows()
@@ -2688,6 +2809,15 @@ async def sets_page():
                 icon='download',
                 on_click=lambda: grid.run_grid_method('exportDataAsCsv', {'fileName': 'calibration_sets.csv'}),
             ).props('flat dense no-caps').tooltip('Download the filtered rows')
+
+            def show_single(e):
+                """Swap the grid between calibration sets and single-station runs (its external filter)."""
+                ui.run_javascript(f'window.setsSingle = {json.dumps(e.value)}')
+                grid.run_grid_method('onFilterChanged')
+
+            ui.switch('Show single-station sweeps', on_change=show_single).props('dense').tooltip(
+                'Show only sweeps no other station took at the same time. They convert to run_<date>_<LST> folders.'
+            )
             ui.space()
             updated = ui.label(workbook_text()).classes('text-xs text-grey-7')
             with ui.button('Convert options', icon='tune').props('flat dense no-caps'):
@@ -2736,6 +2866,10 @@ async def sets_page():
                 | {'filter': 'agTextColumnFilter', 'floatingFilter': True},
                 ':getRowId': 'p => String(p.data.set_id)',
                 ':rowClassRules': "{'sets-failed': p => p.data.status === 'FAILED'}",
+                # Calibration sets by default; the 'Show single-station sweeps' switch swaps in the one-station runs.
+                # An external filter, so Clear filters and reloads keep it
+                ':isExternalFilterPresent': '() => true',
+                ':doesExternalFilterPass': 'n => (n.data.n_obs === 1) === !!window.setsSingle',
                 'rowSelection': {'mode': 'singleRow', 'checkboxes': False, 'enableClickSelection': True},
                 'pagination': True,
                 'paginationPageSize': 50,

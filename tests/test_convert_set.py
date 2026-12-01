@@ -68,3 +68,14 @@ def test_missing_eb_names_the_path(tmp_path):
 
     with pytest.raises(FileNotFoundError, match='EB not found: .*eb-missing/ska-low-mccs'):
         get_eb(str(tmp_path), 'eb-missing', None)
+
+
+def test_single_station_run(tmp_path):
+    """A sweep no other station took at the same time is a run: kept in the workbook, converted to run_<date>_<LST>."""
+    xlsx = tmp_path / 'calibration_sets.xlsx'
+    lone = _sweeps().iloc[:1].assign(**{'UTC Start': '2026-11-27 05:30:08', 'LST start (hr)': 17.7})
+    write_calibration_report(pd.concat([_sweeps(), lone], ignore_index=True), str(xlsx))
+    rows = {r['set_id']: r for r in load_sets(xlsx, tmp_path)[0]}
+
+    assert rows[20260729070]['n_obs'] == 2 and rows[20260729070]['folder'] == f'{tmp_path}/set_2026-07-29_070'
+    assert rows[20261127177]['n_obs'] == 1 and rows[20261127177]['folder'] == f'{tmp_path}/run_2026-11-27_177'

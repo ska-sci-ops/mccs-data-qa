@@ -65,6 +65,11 @@ A set's **Set** tab has **Delete reports** (keeps the data, conversion log and s
 (the whole folder; type its name to confirm). Both only work on sets inside `--root` with nothing running or
 queued on them.
 
+Tag sets, e.g. `#dcp-night-comparison`, in the **Set** tab or the Calibration browser's set panel (unconverted
+sets too). Tags are kept in `db/set_tags.json` by folder name, so they survive Delete set and re-conversion and go
+up with the acacia upload. Search `#dcp-night-comparison` or filter the **Tags** column to find them; the folder
+list shows a set's tags on hover.
+
 A Set ID is the set's UTC date and LST, `yyyymmdd` then LST in 0.1 hr (2026-09-15 at LST 14.4 is
 `20260915144`, converted into `set_2026-09-15_144/`), so deleting or adding data never renumbers other
 sets. Folders converted under the old sequential IDs (`set12_...`) are renamed once with `python -m mccs_data_qa.migrate_set_ids --sweeps-dir sweeps --dry-run`
@@ -98,6 +103,8 @@ polarised solve). GSM and SUN need the MCCS EEPs, set as for the SFT notebooks w
 compressed (spherical-harmonic `.h5`) EEPs instead, set `$POSTX_EEP_DIR` to their folder, e.g.
 `export POSTX_EEP_DIR=/path/to/shc-eeps` holding `ska_low_harp.h5` and `ska_low_feko.h5`, and pick
 `--mccs-eep compressed-harp` or `compressed-feko` (the "mccs-eep" select in the UI; `regular` is the npz
-EEPs). `$POSTX_EEP_DIR` also adds the `eep-harp` and `eep-feko` `--beam` choices. The solver's
+EEPs). Gridded `.h5` EEPs in the same folder (e.g. `ska_low_feko_grid.h5`, from ska-ost-low-uv's
+`hdf5_to_eep_grid.py`) appear as `--mccs-eep gridded-feko`. `$POSTX_EEP_DIR` also adds the `eep-harp` and
+`eep-feko` `--beam` choices (spherical-harmonic files only). The solver's
 ska-sdp-* dependencies come from the SKAO index, which `uv` picks up from `pyproject.toml`; with pip,
 add `--extra-index-url https://artefact.skao.int/repository/pypi-internal/simple`.

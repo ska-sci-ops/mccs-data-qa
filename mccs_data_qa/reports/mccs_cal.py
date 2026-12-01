@@ -4,7 +4,9 @@ The `--cal-model` choices mccs-gsm, mccs-sun and mccs-sunfast are the GSM, SUN a
 the SFT 06.Calibration notebook, with its solver settings. SUN and GSM model the visibilities with the MCCS
 embedded element patterns (EEPs), chosen with `--mccs-eep`: `regular` is the solver's npz EEPs, set with
 $EEP_PATH, $EEP_FILE_NAME and $EEP_SUFFIX as in the SFT notebooks; `compressed-<name>` is `<name>.h5` (healpy alm,
-the ska-ost-low-uv EEP format) in $POSTX_EEP_DIR, e.g. compressed-harp for ska_low_harp.h5. `--beam` doesn't apply.
+the ska-ost-low-uv EEP format) in $POSTX_EEP_DIR, e.g. compressed-harp for ska_low_harp.h5; `gridded-<name>` is a
+gridded `.h5` there (dataset "grid", ska-ost-low-uv hdf5_to_eep_grid.py), e.g. gridded-feko for
+ska_low_feko_grid.h5. `--beam` doesn't apply.
 """
 
 import os
@@ -36,11 +38,25 @@ SFT_KWARGS = {'refant': 1, 'niter': 10000, 'jones_niter': 500, 'gain_threshold':
 EEP_DEFAULTS = {'EEP_FILE_NAME': 'HARP_SKALA41_randvogel_1m_256_elem_50ohm_', 'EEP_SUFFIX': '.npz'}
 
 
+def is_grid_eep(path) -> bool:
+    """Whether an EEP .h5 file is gridded (dataset "grid") rather than spherical-harmonic; False if unreadable."""
+    try:
+        with h5py.File(path, 'r') as h5:
+            return 'grid' in h5
+    except OSError:
+        return False
+
+
 def _mccs_eeps() -> dict:
-    """--mccs-eep choices: 'regular' (npz, $EEP_PATH), and 'compressed-<name>': file stem per .h5 in $POSTX_EEP_DIR."""
+    """--mccs-eep choices: 'regular' (npz, $EEP_PATH), and per .h5 in $POSTX_EEP_DIR its file stem, as
+    'gridded-<name>' for gridded files and 'compressed-<name>' for the rest."""
     eep_dir = os.environ.get(EEP_DIR_ENV)
-    stems = sorted(p.stem for p in Path(eep_dir).glob('*.h5')) if eep_dir else []
-    return {'regular': None} | {f'compressed-{s.removeprefix("ska_low_")}': s for s in stems}
+    eeps = {'regular': None}
+    for p in sorted(Path(eep_dir).glob('*.h5')) if eep_dir else []:
+        name = p.stem.removeprefix('ska_low_')
+        key = f'gridded-{name.removesuffix("_grid")}' if is_grid_eep(p) else f'compressed-{name}'
+        eeps[key] = p.stem
+    return eeps
 
 
 MCCS_EEPS = _mccs_eeps()
@@ -49,7 +65,7 @@ MCCS_EEPS = _mccs_eeps()
 def eep_kwargs(mccs_eep: str = 'regular') -> dict:
     """calibrate_mccs_visibility() EEP file options for a --mccs-eep choice.
 
-    regular: from $EEP_PATH, $EEP_FILE_NAME and $EEP_SUFFIX. compressed-*: the .h5 file in $POSTX_EEP_DIR.
+    regular: from $EEP_PATH, $EEP_FILE_NAME and $EEP_SUFFIX. compressed-*, gridded-*: the .h5 file in $POSTX_EEP_DIR.
     """
     if MCCS_EEPS.get(mccs_eep):
         return {'eep_path': os.environ[EEP_DIR_ENV], 'eep_filebase': MCCS_EEPS[mccs_eep], 'eep_suffix': '.h5'}
@@ -58,7 +74,7 @@ def eep_kwargs(mccs_eep: str = 'regular') -> dict:
 
 
 def eep_missing(f_mhz, mccs_eep: str = 'regular', max_offset_mhz: float = 3.0) -> np.ndarray:
-    """Bool (N_freq): channels with no EEP within max_offset_mhz in a compressed --mccs-eep file.
+    """Bool (N_freq): channels with no EEP within max_offset_mhz in a compressed or gridded --mccs-eep file.
 
     The solver's load_eeps() raises for these, at its default 3 MHz limit, e.g. 247.5-277 MHz in ska_low_feko.h5.
     ponytail: regular (npz) EEPs are taken to cover the band; check their frequencies too if they ever have gaps.
@@ -68,8 +84,8 @@ def eep_missing(f_mhz, mccs_eep: str = 'regular', max_offset_mhz: float = 3.0) -
         return np.zeros(len(f_mhz), dtype=bool)
     kw = eep_kwargs(mccs_eep)
     with h5py.File(os.path.join(kw['eep_path'], kw['eep_filebase'] + '.h5'), 'r') as h5:
-        # As load_eeps_h5(): ska-ost-low-uv >= 0.5.0 files hold frequencies in Hz, older ones in MHz
-        freqs = h5['coords/frequency'][:] / 1e6 if 'alm' in h5 else h5['frequency'][:]
+        # As load_eeps_h5(): ska-ost-low-uv >= 0.5.0 files (alm or grid) hold frequencies in Hz, older ones in MHz
+        freqs = h5['coords/frequency'][:] / 1e6 if 'coords/frequency' in h5 else h5['frequency'][:]
     return np.abs(f_mhz[:, None] - freqs[None, :]).min(axis=1) > max_offset_mhz
 
 

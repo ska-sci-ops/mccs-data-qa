@@ -294,7 +294,7 @@ def _fill_md(h5list: list, dirs: list, obs_md: ObservationMetadata) -> None:
         get_md_power_beam(h5list, obs_md)
 
 
-def _process_obs(obs: str) -> list:
+def _process_obs(obs: str, done_pbs: frozenset = frozenset()) -> list:
     """ Build ObservationMetadata record(s) for a single eb-* folder.
 
     Pulled out of the main loop so it can be dispatched to a thread pool --
@@ -307,6 +307,7 @@ def _process_obs(obs: str) -> list:
     directory or nested deeper (e.g. <pb-id>/OSODriftScan/SUN/). One row is
     returned per directory of HDF5 files. A row is always kept, even if its
     metadata can't be read: the reason goes in the 'error' column.
+    PBs in done_pbs were spidered on an earlier run and are skipped.
     """
     obs_id = os.path.basename(obs)
     mccs_dir = os.path.join(obs, "ska-low-mccs")
@@ -319,7 +320,7 @@ def _process_obs(obs: str) -> list:
     results = []
     for pb_id in pb_ids:
         pb_dir = os.path.join(mccs_dir, pb_id)
-        if not os.path.isdir(pb_dir):
+        if pb_id in done_pbs or not os.path.isdir(pb_dir):
             continue
         for dirpath, _, filenames in os.walk(pb_dir, onerror=lambda e: logger.warning(f"{obs_id}/{pb_id} - {e}")):
             names = sorted(f for f in filenames if f.endswith('.hdf5'))
@@ -399,12 +400,13 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
 
     # Load existing records and build a set of already-spidered obs_ids
     existing_df = None
-    existing_ids: set = set()
+    done: dict = {}  # obs_id -> pb-ids already in latest.csv ('' = row from before pb-id was recorded)
     if skip_existing:
         latest_csv = os.path.join(outdir, "latest.csv")
         if os.path.exists(latest_csv):
             try:
-                existing_df = pd.read_csv(latest_csv)
+                # pb-ids are numeric strings: read as str or they come back as floats ('1.79e+12')
+                existing_df = pd.read_csv(latest_csv, dtype={'pb-id': str, 'pb_id': str}, low_memory=False)
                 # latest.csv may have been written by an older version of this
                 # script (raw dataclass field names) or a newer one (display
                 # names). Normalize to display names either way -- rename()
@@ -412,22 +414,34 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
                 # this is a no-op for a file that's already in the new format.
                 existing_df = existing_df.rename(columns=col_names)
                 id_col = 'Observation ID' if 'Observation ID' in existing_df.columns else 'obs_id'
-                existing_ids = set(existing_df[id_col].dropna().astype(str))
-                logger.info(f"Loaded {len(existing_ids)} existing records from {latest_csv}; skipping those folders.")
+                pbs = existing_df['pb-id'] if 'pb-id' in existing_df else pd.Series('', index=existing_df.index)
+                for obs_id, pb in zip(existing_df[id_col].astype(str), pbs.fillna('')):
+                    done.setdefault(obs_id, set()).add(pb)
+                logger.info(f"Loaded {len(existing_df)} existing records from {latest_csv}; skipping those folders.")
             except Exception as exc:
                 logger.warning(f"Could not read {latest_csv}: {exc}. Spidering all folders.")
 
     # Filter out already-spidered folders up front (this is what actually
     # keeps a daily incremental run fast -- everything below only ever runs
-    # against the handful of new folders, not the whole archive).
-    todo = [] if not spider else [obs for obs in obslist if os.path.basename(obs) not in existing_ids]
+    # against the handful of new folders, not the whole archive). Skip per PB,
+    # not per EB: an EB keeps gaining PBs after it was first spidered.
+    def new_pbs(obs):
+        known = done.get(os.path.basename(obs), set())
+        if '' in known:  # spidered before pb-id was recorded: can't tell its PBs apart, keep skipping
+            return False
+        try:
+            return any(pb not in known for pb in os.listdir(os.path.join(obs, 'ska-low-mccs')))
+        except OSError:
+            return not known
+    todo = [] if not spider else [obs for obs in obslist if new_pbs(obs)]
     n_skipped = len(obslist) - len(todo)
     if n_skipped:
         logger.debug(f"Skipping {n_skipped} already-spidered folders")
 
     obs_table = []
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(_process_obs, obs): obs for obs in todo}
+        futures = {pool.submit(_process_obs, obs, frozenset(done.get(os.path.basename(obs), ()))): obs
+                   for obs in todo}
         for future in tqdm.tqdm(as_completed(futures), total=len(futures)):
             obs = futures[future]
             try:

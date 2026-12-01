@@ -86,12 +86,13 @@ def main_eb():
     print(f"OK   {eb_id} {station_id} -> {fn_out}")
 
 
-def set_folder(out_dir, set_id, date):
+def set_folder(out_dir, set_id, date, single=False):
     """ Folder a set is converted to: <out_dir>/set_<UTC date, yyyy-mm-dd>_<LST, 0.1 hr>, e.g. set_2026-10-01_205.
 
     The Set ID is yyyymmdd * 1000 + LST in 0.1 hr (analyse.set_id), so the folder holds the same information, readably.
+    A single-station run (one observation) goes to run_<date>_<LST> instead.
     """
-    return f"{out_dir}/set_{pd.to_datetime(date):%Y-%m-%d}_{set_id % 1000:03d}"
+    return f"{out_dir}/{'run' if single else 'set'}_{pd.to_datetime(date):%Y-%m-%d}_{set_id % 1000:03d}"
 
 
 def build_parser():
@@ -120,7 +121,7 @@ def main():
     if a.list:
         return
 
-    out_dir = set_folder(a.out_dir, a.set_id, s['Date (UTC)'].iloc[0])
+    out_dir = set_folder(a.out_dir, a.set_id, s['Date (UTC)'].iloc[0], single=len(s) == 1)
 
     s_all = s
     if not a.include_failed:
