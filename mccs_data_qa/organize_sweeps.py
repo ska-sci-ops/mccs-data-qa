@@ -1,4 +1,5 @@
-""" organize_sweeps.py -- move loose eb-* sweep files into set_<UTC date>_<LST>/ folders (convert_set.set_folder), adding calibration_set.yaml where missing. """
+""" organize_sweeps.py -- move loose eb-* sweep files into set_<UTC date>_<LST>/ folders (run_... for a single-station
+run; convert_set.set_folder), adding calibration_set.yaml where missing. """
 
 import argparse
 import glob
@@ -17,6 +18,7 @@ def main():
 
     det = pd.read_excel(a.xlsx, sheet_name='Set Details')
     by_eb = det.drop_duplicates('Observation ID').set_index('Observation ID')
+    n_obs = det['Set ID'].value_counts()  # A set of one observation is a single-station run, in run_<date>_<LST>/
 
     for name in sorted(os.listdir(a.sweeps_dir)):
         src = f"{a.sweeps_dir}/{name}"
@@ -26,7 +28,7 @@ def main():
                 print(f"SKIP {name}: not in sheet")
             continue
         r = by_eb.loc[eb_id]
-        dst_dir = set_folder(a.sweeps_dir, r['Set ID'], r['Date (UTC)'])
+        dst_dir = set_folder(a.sweeps_dir, r['Set ID'], r['Date (UTC)'], single=n_obs[r['Set ID']] == 1)
         print(f"MOVE {name} -> {os.path.basename(dst_dir)}/")
         if a.dry_run:
             continue
@@ -36,10 +38,10 @@ def main():
             continue
         shutil.move(src, dst_dir)
 
-    for d in sorted(glob.glob(f"{a.sweeps_dir}/set_*_*")):
+    for d in sorted(glob.glob(f"{a.sweeps_dir}/set_*_*") + glob.glob(f"{a.sweeps_dir}/run_*_*")):
         if os.path.exists(f"{d}/calibration_set.yaml"):
             continue
-        _, day, lst = os.path.basename(d).split('_')  # set_<yyyy-mm-dd>_<LST, 0.1 hr>
+        _, day, lst = os.path.basename(d).split('_')  # set_ or run_<yyyy-mm-dd>_<LST, 0.1 hr>
         set_id = int(day.replace('-', '')) * 1000 + int(lst)
         rows = det[det['Set ID'] == set_id]
         files = {f.split('_s')[0]: f for f in os.listdir(d) if f.endswith('.uvx')}

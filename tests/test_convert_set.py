@@ -79,3 +79,22 @@ def test_single_station_run(tmp_path):
 
     assert rows[20260729070]['n_obs'] == 2 and rows[20260729070]['folder'] == f'{tmp_path}/set_2026-07-29_070'
     assert rows[20261127177]['n_obs'] == 1 and rows[20261127177]['folder'] == f'{tmp_path}/run_2026-11-27_177'
+
+
+def test_organize_sweeps_single_station_run(tmp_path, monkeypatch, capsys):
+    """ A sweep no other station took moves to run_<date>_<LST>/, as convert_set and the report UI expect. """
+    from mccs_data_qa import organize_sweeps
+
+    det = pd.DataFrame({'Set ID': [20260729070, 20260729070, 20261127177],
+                        'Observation ID': ['eb-a', 'eb-b', 'eb-c'],
+                        'Date (UTC)': ['2026-07-29', '2026-07-29', '2026-11-27']})
+    xlsx = tmp_path / 'sets.xlsx'
+    det.to_excel(xlsx, sheet_name='Set Details', index=False)
+    sweeps = tmp_path / 'sweeps'
+    sweeps.mkdir()
+    for eb in ('eb-a', 'eb-c'):
+        (sweeps / f'{eb}_s8-1.uvx').write_bytes(b'')
+    monkeypatch.setattr('sys.argv', ['x', f'--sweeps-dir={sweeps}', f'--xlsx={xlsx}', '--dry-run'])
+    organize_sweeps.main()
+    out = capsys.readouterr().out
+    assert 'eb-a_s8-1.uvx -> set_2026-07-29_070/' in out and 'eb-c_s8-1.uvx -> run_2026-11-27_177/' in out

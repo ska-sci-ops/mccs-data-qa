@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from ska_ost_low_uv.postx.aeps.eep_models import EEP_DIR_ENV
 
-from mccs_data_qa.reports.argparse_form import build_argv, default_values, form_fields, missing_required
+from mccs_data_qa.reports.argparse_form import argv_error, build_argv, default_values, form_fields, missing_required
 
 SCRIPT_NAMES = ('run_stefcal', 'quicklook_aa1', 'station_sensitivity', 'delay_fit_report', 'holo_suncal')
 
@@ -71,6 +71,27 @@ def test_build_argv_defaults_and_changes():
 
     values |= {'uvx': ''}
     assert '--uvx' not in build_argv(fields, values)
+
+
+def test_argv_error():
+    """argv_error() returns argparse's message instead of exiting, and leaves the parser's own error() alone."""
+    p = _toy_parser()
+    assert argv_error(p, ['a.cal', '--n=4', '--sky=lfsm']) == ''
+    assert 'invalid int value' in argv_error(p, ['a.cal', '--n=x'])
+    assert 'invalid choice' in argv_error(p, ['a.cal', '--sky=nope'])
+    assert 'required' in argv_error(p, [])
+    assert 'unrecognized' in argv_error(p, ['a.cal', '--bogus'])
+    with pytest.raises(SystemExit):
+        p.parse_args(['a.cal', '--n=x'])
+
+
+def test_report_ui_form_error(tmp_path):
+    """The UI's pre-launch check passes default options and catches a bad one, with the set's arguments added."""
+    from mccs_data_qa.reports import report_ui
+
+    report_ui.load_parser(report_ui.SCRIPTS['quicklook'])
+    assert report_ui.form_error(tmp_path, 'quicklook', [], []) == ''
+    assert report_ui.form_error(tmp_path, 'quicklook', ['--bogus'], []) != ''
 
 
 @pytest.mark.parametrize('name', SCRIPT_NAMES)
@@ -287,7 +308,6 @@ def test_report_ui_unavailable(tmp_path, monkeypatch):
     for d, n_t in ((night, 1), (day, 2)):
         with h5py.File(d / 'x_sweep.uvx', 'w') as h:
             h['visibilities/coords/time/unix'] = range(n_t)
-    report_ui.n_integrations.cache_clear()
     assert 'integration' in report_ui.unavailable(night, 'sensitivity')
     assert not report_ui.unavailable(day, 'sensitivity')
 

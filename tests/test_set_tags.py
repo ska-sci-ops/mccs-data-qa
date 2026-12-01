@@ -32,3 +32,16 @@ def test_matches():
     assert report_ui.matches('#DCP 2026-07', text)
     assert report_ui.matches('night', text)
     assert not report_ui.matches('#dcp 2026-08', text)
+
+
+def test_tags_file_read_defensively(tmp_path, monkeypatch):
+    """ A hand-edited or half-written set_tags.json never puts HTML in the grid or breaks the pages. """
+    monkeypatch.setitem(report_ui.STATE, 'db', tmp_path)
+    (tmp_path / 'set_tags.json').write_text('{"s1": ["<img src=x onerror=alert(1)>", "ok"], "s2": "notalist"}')
+    assert report_ui.all_set_tags() == {'s1': ['img-srcx-onerroralert1', 'ok']}
+    (tmp_path / 'set_tags.json').write_text('{"s1": ["ok"')  # Truncated
+    assert report_ui.all_set_tags() == {}
+    report_ui.save_set_tags('s1', ['a'])
+    report_ui.save_set_tags('s1', ['a', 'b'])  # Read straight after the write, not from the cache
+    assert report_ui.set_tags('s1') == ['a', 'b']
+    assert not list(tmp_path.glob('.*.tmp'))

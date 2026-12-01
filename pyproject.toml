@@ -59,4 +59,4 @@ url = "https://artefact.skao.int/repository/pypi-internal/simple"
 packages = ["mccs_data_qa", "mccs_data_qa.reports"]
 
 [tool.setuptools.package-data]
-"mccs_data_qa.reports" = ["*.j2", "*.svg", "*.md"]
+"mccs_data_qa.reports" = ["*.j2", "*.svg", "*.md", "*.css"]

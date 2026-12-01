@@ -1,0 +1,60 @@
+/* report_ui.css: SKAO brand styles of the report UI and the Calibration browser, loaded once per page by brand().
+   SKAO brand: Blueshift navy and Redshift magenta, in the shades of the SKAO slide template, with the Noto Sans
+   family (Light for headings, Regular for small text, Mono for technical text, Verdana fallback).
+   Keep --skao-navy, --skao-magenta and --skao-pink in step with SKAO_COLORS in report_ui.py (Quasar's colours). */
+:root {
+  --skao-navy: #0A1D45;
+  --skao-magenta: #AF0B62;
+  --skao-pink: #E20E7F;
+  --skao-plum: #761A63;
+  --skao-grey-text: #5B6478;
+  --skao-border: #C9CEDB;
+  --skao-line: #E3E6EE;
+  --skao-tint: #EEF0F6;
+  --skao-hover: #F3F4F8;
+  --skao-selected: #F7E6EF;
+  --skao-bg: #F6F7FA;
+  --skao-bad-bg: #FFE3E4;
+  --skao-bad-text: #9B1C22;
+  --skao-font: 'Noto Sans', Verdana, sans-serif;
+}
+
+/* --- Both pages --- */
+body, .q-field, .q-btn, .text-h6, .text-subtitle1, .text-caption { font-family: var(--skao-font); }
+.font-mono, .nicegui-log { font-family: 'Noto Sans Mono', monospace; }
+body { background: var(--skao-bg); color: var(--skao-navy); }
+.text-h6 { font-weight: 300; letter-spacing: 0; }
+.text-grey-7 { color: var(--skao-grey-text) !important; }
+.eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: .72rem; font-weight: 600;
+  color: var(--skao-magenta); }
+.q-header { background: linear-gradient(100deg, var(--skao-navy) 45%, var(--skao-plum) 80%, var(--skao-pink)); }
+.q-card--bordered, .q-tab-panels { border: 1px solid var(--skao-line); border-radius: 8px; }
+.skao-selected { background: var(--skao-tint); box-shadow: inset 3px 0 var(--skao-magenta); }
+.skao-logo svg { display: block; width: 100%; height: auto; }
+.q-table th { font-weight: 700; }
+.skao-needs-cal { border-left: 3px solid var(--skao-border); }
+
+/* --- Set grids: the Calibration browser and the folder table --- */
+.sets-grid { --ag-font-family: var(--skao-font); --ag-font-size: 13px;
+  --ag-header-background-color: var(--skao-tint); --ag-header-text-color: var(--skao-navy);
+  --ag-accent-color: var(--skao-magenta); --ag-selected-row-background-color: var(--skao-selected);
+  --ag-row-hover-color: var(--skao-hover); --ag-border-radius: 8px; }
+.sets-grid .ag-row.sets-failed { background-color: #FFF4F4; }
+.sets-grid .ag-row.sets-failed.ag-row-selected { background-color: var(--skao-selected); }
+.sets-act { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-radius: 13px;
+  font: 600 12px var(--skao-font); border: 1px solid transparent; cursor: pointer; line-height: 1; }
+.sets-act.primary { background: var(--skao-navy); color: #fff; }
+.sets-act.primary:hover { background: var(--skao-magenta); }
+.sets-act.ghost { background: transparent; color: var(--skao-navy); border-color: var(--skao-border); }
+.sets-act.ghost:hover { border-color: var(--skao-magenta); color: var(--skao-magenta); }
+.sets-act.warn { background: var(--skao-bad-bg); color: var(--skao-bad-text); }
+.sets-act.busy { background: var(--skao-tint); color: var(--skao-grey-text); cursor: default; }
+.sets-spin { width: 10px; height: 10px; border: 2px solid var(--skao-border); border-top-color: var(--skao-magenta);
+  border-radius: 50%; animation: sets-spin .8s linear infinite; }
+@keyframes sets-spin { to { transform: rotate(360deg); } }
+.sets-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px;
+  font-size: 12px; line-height: 18px; color: var(--skao-navy); }
+.sets-chip .material-icons, .sets-icons .material-icons { font-size: 15px; }
+.sets-icons { display: inline-flex; gap: 4px; color: var(--skao-grey-text); }
+.sets-link { cursor: pointer; }
+.sets-link:hover .sets-chip, .sets-link:hover.sets-icons { outline: 1px solid var(--skao-magenta); }

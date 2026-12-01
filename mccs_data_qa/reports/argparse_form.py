@@ -1,6 +1,7 @@
 """argparse_form: Describe an argparse parser as form fields, and turn field values back into argv."""
 
 import argparse
+import copy
 import shlex
 from dataclasses import dataclass
 
@@ -145,3 +146,26 @@ def build_argv(fields: list[Field], values: dict) -> list[str]:
         elif v not in (None, '') and v != f.default:
             opts.append(f'{f.flag}={v}')
     return pos + opts
+
+
+class _ParseError(Exception):
+    pass
+
+
+def _raise(message: str):
+    raise _ParseError(message)
+
+
+def argv_error(parser: argparse.ArgumentParser, argv: list[str]) -> str:
+    """argparse's error for argv, e.g. "argument --n: invalid int value: 'x'", or '' if it parses.
+
+    Parses only: unlike `parse_args()` it neither prints nor exits, so a UI can check argv before it launches.
+    """
+    # A shallow copy, so the cached parser keeps its own error(); parsing doesn't change the actions
+    p = copy.copy(parser)
+    p.error = _raise
+    try:
+        p.parse_args(argv)
+    except _ParseError as e:
+        return str(e)
+    return ''

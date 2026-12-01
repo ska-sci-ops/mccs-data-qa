@@ -24,6 +24,7 @@ import codecs
 import contextlib
 import functools
 import importlib
+import itertools
 import json
 import os
 import re
@@ -31,7 +32,9 @@ import shlex
 import shutil
 import signal
 import sys
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -42,7 +45,7 @@ import openpyxl  # noqa: F401  # import eagerly: pandas' lazy import from concur
 import pandas  # noqa: F401  # same reason
 import psutil
 import yaml
-from mccs_data_qa.reports.argparse_form import Field, build_argv, default_values, form_fields, missing_required
+from mccs_data_qa.reports.argparse_form import Field, argv_error, build_argv, default_values, form_fields, missing_required
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from loguru import logger
@@ -117,7 +120,13 @@ CHOICE_LABELS = {
     'mccs_eep': {'regular': 'regular (npz, $EEP_PATH)'},
 }
 ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
-LOG_TAIL = 3000  # Lines of a finished run's log shown
+LOG_TAIL = 3000  # Lines of a run's log kept and shown; the whole log is in its run.log (Files tab)
+# The pages poll the disk; reads are shared by every tab for DISK_TTL s, and re-read in a worker thread once
+# WARM_AGE s old, so a tick finds them cached instead of blocking the event loop (see disk_cache())
+DISK_TTL = 5.0
+WARM_AGE = 1.5
+WARM_EVERY = 2.0  # s between a page's worker-thread re-reads
+YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)  # libyaml's C loader, ~10x faster, where installed
 N_RECENT = 20  # Finished runs listed in the Queue menu
 SET_QA = ('healthy', 'mostly_healthy', 'degraded', 'fail')
 STATION_QA = ('healthy', 'mostly_healthy', 'degraded', 'fail')  # Per station, in a quicklook
@@ -140,31 +149,14 @@ QA_ICON = {
     'degraded': 'warning',
     'fail': 'cancel',
 }
-# SKAO brand: Blueshift navy and Redshift magenta, in the shades of the SKAO slide template, with the
-# Noto Sans family (Light for headings, Regular for small text, Mono for technical text, Verdana fallback).
+# SKAO brand colours for Quasar's color= props; the page styles, in the same colours, are in report_ui.css
 SKAO_COLORS = {'primary': '#0A1D45', 'secondary': '#AF0B62', 'accent': '#E20E7F', 'dark': '#0A1D45'}
 SKAO_HEAD = """<script>
 // Report URLs are page-relative ('files/...'), so the page must end in '/': opened at <hub>/proxy/8080
 // they would resolve to <hub>/proxy/files/... and 404. Add the slash before anything loads.
 if (!location.pathname.endsWith('/')) location.replace(location.pathname + '/' + location.search + location.hash);
 </script>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:ital,wght@0,300;0,400;0,600;0,700;1,400&family=Noto+Sans+Mono&display=swap">
-<style>
-body, .q-field, .q-btn, .text-h6, .text-subtitle1, .text-caption {
-  font-family: 'Noto Sans', Verdana, sans-serif; }
-.font-mono, .nicegui-log { font-family: 'Noto Sans Mono', monospace; }
-body { background: #F6F7FA; color: #0A1D45; }
-.text-h6 { font-weight: 300; letter-spacing: 0; }
-.text-grey-7 { color: #5B6478 !important; }
-.eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: .72rem; font-weight: 600;
-  color: #AF0B62; }
-.q-header { background: linear-gradient(100deg, #0A1D45 45%, #761A63 80%, #E20E7F); }
-.q-card--bordered, .q-tab-panels { border: 1px solid #E3E6EE; border-radius: 8px; }
-.skao-selected { background: #EEF0F6; box-shadow: inset 3px 0 #AF0B62; }
-.skao-logo svg { display: block; width: 100%; height: auto; }
-.q-table th { font-weight: 700; }
-.skao-needs-cal { border-left: 3px solid #C9CEDB; }
-</style>"""
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:ital,wght@0,300;0,400;0,600;0,700;1,400&family=Noto+Sans+Mono&display=swap">"""
 
 
 @dataclass
@@ -176,7 +168,8 @@ class Run:
     argv: list[str]
     started: float
     live: bool = False
-    lines: list[str] = field(default_factory=list)
+    lines: deque = field(default_factory=lambda: deque(maxlen=LOG_TAIL))  # The last LOG_TAIL lines
+    n_lines: int = 0  # Lines ever added, so a viewer knows which are new once old ones drop off
     progress: str = ''
     returncode: int | None = None
     cancelled: bool = False
@@ -211,6 +204,16 @@ class Run:
         """The command line, for display."""
         return shlex.join(['python', '-m', self.module, *self.argv])
 
+    def add(self, line: str):
+        """Add a line of output."""
+        self.lines.append(line)
+        self.n_lines += 1
+
+    def new_lines(self, seen: int) -> list[str]:
+        """Lines added since a viewer had seen `seen` of n_lines, at most the LOG_TAIL kept."""
+        k = min(self.n_lines - seen, len(self.lines))
+        return list(itertools.islice(self.lines, len(self.lines) - k, None)) if k > 0 else []
+
     def report(self) -> Path | None:
         """The report page, once the script has written it."""
         path = self.dir / 'index.html'
@@ -227,23 +230,30 @@ class Run:
             'finished': self.finished,
             'peak_rss': self.peak_rss,
         }
-        (self.dir / 'run.json').write_text(json.dumps(meta))
+        write_json(self.dir / 'run.json', meta)
 
     @classmethod
-    def load(cls, path: Path) -> 'Run | None':
-        """Load a run from its report folder, or None if the UI never ran it or its run.json is unreadable."""
+    def load(cls, path: Path, with_log: bool = True) -> 'Run | None':
+        """Load a run from its report folder, or None if the UI never ran it or its run.json is unreadable.
+
+        with_log=False skips reading the end of its log, for when only its status is wanted.
+        """
         if not (path / 'run.json').exists():
             return None
         try:
             meta = json.loads((path / 'run.json').read_text())
             log = path / 'run.log'
-            lines = log.read_text(errors='replace').splitlines()[-LOG_TAIL:] if log.exists() else []
+            lines = deque(maxlen=LOG_TAIL)
+            if with_log and log.exists():
+                with open(log, errors='replace') as f:  # Streamed: a log can be far bigger than its tail
+                    lines.extend(line.rstrip('\n') for line in f)
             return cls(
                 path,
                 meta['script'],
                 meta['argv'],
                 meta['started'],
                 lines=lines,
+                n_lines=len(lines),
                 returncode=meta['returncode'],
                 cancelled=meta.get('cancelled', False),
                 finished=meta.get('finished'),
@@ -275,6 +285,54 @@ FORM_VALUES: dict[str, dict] = {}
 PARSERS: dict = {}
 # Browsed folder and selected set, kept across page reloads; db and DAQ folders for the sets page
 STATE = {'dir': DEFAULT_ROOT, 'set': None, 'filter': '', 'root': DEFAULT_ROOT, 'db': Path('db'), 'daq_dir': Path('/home/jovyan/daq-data')}
+
+
+_DISK_GEN = [0]  # Bumped by disk_changed(): cached reads from before are not used
+_WARMING = threading.local()
+
+
+def disk_cache(fn):
+    """Cache what fn reads from disk, per arguments, shared by every tab and page for DISK_TTL s.
+
+    The pages poll the disk several times a second each; this keeps N tabs at one set of reads. Changes made by
+    this process call disk_changed() (write_json() does), so they show at once; changes made by other processes
+    show within DISK_TTL s. Under warm(), entries over WARM_AGE s old are read again, in the worker thread.
+    ponytail: entries are never evicted, only replaced: one per folder seen, fine for thousands of sets.
+    """
+    cache = {}
+
+    @functools.wraps(fn)
+    def cached(*args):
+        gen, now = _DISK_GEN[0], time.monotonic()
+        max_age = WARM_AGE if getattr(_WARMING, 'on', False) else DISK_TTL
+        hit = cache.get(args)
+        if hit is not None and hit[0] == gen and now - hit[1] < max_age:
+            return hit[2]
+        value = fn(*args)
+        if _DISK_GEN[0] == gen:  # Not kept if the disk changed while it was read (e.g. by a thread, mid-write)
+            cache[args] = (gen, now, value)
+        return value
+
+    return cached
+
+
+def disk_changed():
+    """Drop every disk_cache() entry, after this process changed files the pages show."""
+    _DISK_GEN[0] += 1
+
+
+def warm(fn, *args):
+    """Call fn in a worker thread (`await run.io_bound(warm, fn, ...)`), with the disk_cache() entries it reads
+    refreshed when over WARM_AGE s old, so the page's next tick finds them cached instead of reading the disk.
+
+    fn must only read the disk through disk_cache() functions and not iterate RUNS or the queues, which the event
+    loop changes.
+    """
+    _WARMING.on = True
+    try:
+        return fn(*args)
+    finally:
+        _WARMING.on = False
 
 
 def reviewer() -> str:
@@ -351,9 +409,30 @@ def run_label(d: Path) -> str:
     return f'{set_of(d).name} / {run_name(d)}'
 
 
+@disk_cache
+def has_report(d: Path) -> bool:
+    """Whether the run folder holds its report page."""
+    return (d / 'index.html').exists()
+
+
+@disk_cache
+def report_mtime(d: Path) -> float | None:
+    """Modification time of the run folder's report page, or None if there is none."""
+    with contextlib.suppress(OSError):
+        return (d / 'index.html').stat().st_mtime
+    return None
+
+
+@disk_cache
+def has_cal_files(d: Path, pattern: str = '*.cal') -> bool:
+    """Whether the run folder holds cal files."""
+    return any(d.glob(pattern))
+
+
+@disk_cache
 def cal_runs(setdir: Path) -> list[Path]:
-    """Calibration run folders of a set that hold cal files, newest first."""
-    runs = [d for d in report_dir(setdir, 'calibration').glob('*/') if any(d.glob('*.cal'))]
+    """Calibration run folders of a set that hold cal files, newest first. Don't change the list: it is cached."""
+    runs = [d for d in report_dir(setdir, 'calibration').glob('*/') if has_cal_files(d)]
     return sorted(runs, key=lambda d: d.stat().st_mtime, reverse=True)
 
 
@@ -361,12 +440,28 @@ def set_runs(setdir: Path) -> list[Path]:
     """Run folders of a set the UI can show: the calibration comparison page and runs, then the other reports."""
     cal = report_dir(setdir, 'calibration')
     dirs = [cal, *sorted(cal.glob('*/'))] + [report_dir(setdir, n) for n in SCRIPTS if n not in CALIBRATION]
-    return [d for d in dirs if (d / 'index.html').exists() or (d / 'run.json').exists() or d in RUNS]
+    return [d for d in dirs if has_report(d) or (d / 'run.json').exists() or d in RUNS]
 
 
 def read_json(path: Path) -> dict:
-    """A JSON file's contents, or {} if it doesn't exist."""
-    return json.loads(path.read_text()) if path.exists() else {}
+    """A JSON file's contents, or {} if it doesn't exist or can't be read (logged), so one bad file never breaks a page."""
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as err:
+        logger.warning(f'Cannot read {path}: {err!r}')
+        return {}
+
+
+def write_json(path: Path, data, **kw):
+    """Write a JSON file through a temporary file and a rename, so neither a crash nor a reader (the page's tick,
+    the acacia upload) ever sees half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.tmp')
+    tmp.write_text(json.dumps(data, **kw))
+    os.replace(tmp, path)
+    disk_changed()
 
 
 def started_at(d: Path) -> float:
@@ -383,6 +478,7 @@ def qa_color(qa: str) -> str:
     return f'qa-{qa.replace("_", "-")}'
 
 
+@disk_cache
 def run_qa(d: Path) -> str:
     """QA mark of the run in a folder: its worst station mark, 'stale' if for an earlier run, or 'unreviewed'."""
     qa = read_json(d / 'qa.json')
@@ -399,6 +495,7 @@ def qa_choices(d: Path) -> tuple:
     return CAL_QA if d.parent == report_dir(s, 'calibration') else ()
 
 
+@disk_cache
 def qa_label(d: Path, qa: str) -> str:
     """Chip text of a run's QA mark, with the failed stations of a degraded calibration run, e.g. (2/14)."""
     text = f'QA {qa.replace("_", " ")}'
@@ -430,7 +527,7 @@ def write_station_marks(d: Path, marks: dict, by: str):
     if worst == 'fail' and qa_choices(d) == CAL_QA and status.count('pass') > len(status) / 2:
         worst = 'degraded'
     qa = {'status': worst, 'by': by, 'updated': time.time(), 'run_started': started_at(d)}
-    (d / 'qa.json').write_text(json.dumps(qa | {'stations': marks}, indent=1))
+    write_json(d / 'qa.json', qa | {'stations': marks}, indent=1)
 
 
 def save_station_qa(d: Path, station: str, status: str | None, note: str):
@@ -487,10 +584,8 @@ def set_qa(setdir: Path) -> str:
 
 def save_set_qa(setdir: Path, status: str | None, note: str):
     """Write the QA mark and note of a set."""
-    path = set_qa_path(setdir)
-    path.parent.mkdir(parents=True, exist_ok=True)
     mark = {'status': status, 'note': note, 'by': reviewer(), 'updated': time.time()}
-    path.write_text(json.dumps(mark, indent=1))
+    write_json(set_qa_path(setdir), mark, indent=1)
 
 
 def tags_path() -> Path:
@@ -499,10 +594,19 @@ def tags_path() -> Path:
     return STATE['db'] / 'set_tags.json'
 
 
+def clean_tags(tags) -> list[str]:
+    """Tags as stored, sorted: '#DCP night' is 'dcp-night'. Letters, digits, - and _ only: the grid renders tags as HTML."""
+    return sorted({re.sub(r'[^\w-]', '', '-'.join(str(t).lower().split())) for t in tags} - {''})
+
+
 @functools.lru_cache(maxsize=2)
 def _read_tags(path: Path, mtime: int) -> dict[str, list[str]]:
-    """Tags file contents (cached per file version, as the grid reads it every tick)."""
-    return read_json(path)
+    """Tags file contents (cached per file version, as the grid reads it every tick), cleaned again on read: the
+    file is synced with acacia and can be edited by hand."""
+    data = read_json(path)
+    if not isinstance(data, dict):
+        return {}
+    return {k: tags for k, v in data.items() if isinstance(v, list) and (tags := clean_tags(v))}
 
 
 def all_set_tags() -> dict[str, list[str]]:
@@ -524,16 +628,15 @@ def all_tags() -> list[str]:
 def save_set_tags(name: str, tags: list[str]):
     """Write the tags of the set in the folder of this name: '#DCP night' is stored as 'dcp-night'."""
     # ponytail: read-modify-write without a lock, fine for the one UI process; add a lock if several write
-    # Letters, digits, - and _ only: the grid renders tags as HTML
-    clean = sorted({re.sub(r'[^\w-]', '', '-'.join(t.lower().split())) for t in tags} - {''})
+    clean = clean_tags(tags)
     data = dict(all_set_tags())  # Copy: the cached dict must not change
     if clean:
         data[name] = clean
     else:
         data.pop(name, None)
-    path = tags_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=1, sort_keys=True))
+    write_json(tags_path(), data, indent=1, sort_keys=True)
+    # A save within the file's mtime resolution (coarse on some NFS) would otherwise read the cache from before it
+    _read_tags.cache_clear()
 
 
 def set_argv(job: Job) -> list[str]:
@@ -548,17 +651,23 @@ def set_argv(job: Job) -> list[str]:
     return argv + ['--caldir', *map(str, cals)] + (['--delay-caldir', *map(str, delay)] if delay else [])
 
 
-@functools.lru_cache
+@disk_cache
 def n_integrations(setdir: Path) -> int | None:
     """Integrations per channel in the set's first UVX file, or None if it can't be read."""
     try:
-        with h5py.File(sorted(setdir.glob('*.uvx'))[0], 'r') as h:
-            return len(h['visibilities/coords/time/unix'])
+        uvx = sorted(setdir.glob('*.uvx'))[0]
+        return _n_integrations(uvx, uvx.stat().st_mtime_ns)
     except (IndexError, OSError, KeyError):
         return None
 
 
-@functools.lru_cache
+@functools.lru_cache(maxsize=512)
+def _n_integrations(uvx: Path, mtime: int) -> int:
+    """n_integrations() of a UVX file, cached per file version: a re-convert rewrites it."""
+    with h5py.File(uvx, 'r') as h:
+        return len(h['visibilities/coords/time/unix'])
+
+
 def is_daytime(setdir: Path) -> bool | None:
     """Whether the set was observed in the day, from its yaml, or None if the yaml doesn't say."""
     days = {d.get('Day/Night (AWST)') for d in read_set(setdir).get('set_details') or []} - {None}
@@ -602,9 +711,17 @@ def ago(t: float) -> str:
     return f'{m / 60:.0f} h ago' if m < 48 * 60 else f'{m / 1440:.0f} d ago'
 
 
+@disk_cache
 def read_set(setdir: Path) -> dict:
-    """The set's calibration_set.yaml."""
-    return yaml.safe_load((setdir / SET_YAML).read_text()) or {}
+    """The set's calibration_set.yaml. Don't change it: it is cached."""
+    path = setdir / SET_YAML
+    return _read_yaml(path, path.stat().st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=512)
+def _read_yaml(path: Path, mtime: int) -> dict:
+    """A yaml file, cached per file version: a set's filelist can be long, and a re-convert rewrites it."""
+    return yaml.load(path.read_text(), Loader=YAML_LOADER) or {}
 
 
 def load_parser(script: str):
@@ -638,13 +755,13 @@ async def _pump(r: Run, stream: asyncio.StreamReader, log):
         *done, buf = buf.split('\n')
         for line in done:
             line = ANSI.sub('', line).rsplit('\r', 1)[-1]
-            r.lines.append(line)
+            r.add(line)
             log.write(line + '\n')
         log.flush()
         r.progress = ANSI.sub('', buf).rsplit('\r', 1)[-1] if '\r' in buf else ''
     if buf := buf + decoder.decode(b'', final=True):
         line = ANSI.sub('', buf).rsplit('\r', 1)[-1]
-        r.lines.append(line)
+        r.add(line)
         log.write(line + '\n')
     r.progress = ''
 
@@ -671,6 +788,7 @@ def tree_rss(pid: int) -> int:
     return total
 
 
+@disk_cache  # Shared by every tab's Queue menu
 def memory_use() -> tuple[int, int]:
     """(used, limit) memory in bytes: of this container if it has a cgroup v2 limit (as in JupyterHub, where
     the machine's figures are the host's), else of the machine."""
@@ -756,7 +874,7 @@ def run_for(d: Path, name: str) -> Run | None:
     has no run.json, so it is returned as a finished run with no log.
     """
     r = RUNS.get(d) or Run.load(d)
-    if r is None and (d / 'index.html').exists():
+    if r is None and has_report(d):
         r = Run(d, SCRIPTS[name], [], (d / 'index.html').stat().st_mtime, returncode=0)
     return r
 
@@ -812,7 +930,7 @@ def cal_ready(job: Job) -> bool:
     if job.name not in NEEDS_CAL and not job.caldirs:
         return True
     pending = set().union(*map(_writes, QUEUE))
-    return bool(job.caldirs) and all(any(d.glob('*.cal')) for d in job.caldirs) and not _reads(job) & pending
+    return bool(job.caldirs) and all(has_cal_files(d) for d in job.caldirs) and not _reads(job) & pending
 
 
 def ready(job: Job) -> bool:
@@ -911,9 +1029,10 @@ def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> 
     return reason, (d / 'index.html').exists()
 
 
+@disk_cache
 def delay_fit_runs(setdir: Path) -> list[Path]:
-    """Delay fit run folders of a set that hold delay cal files."""
-    return sorted(d for d in report_dir(setdir, 'delay_fit').glob('*/') if any(d.glob('*_delay.cal')))
+    """Delay fit run folders of a set that hold delay cal files. Don't change the list: it is cached."""
+    return sorted(d for d in report_dir(setdir, 'delay_fit').glob('*/') if has_cal_files(d, '*_delay.cal'))
 
 
 def cal_in_use(d: Path) -> str:
@@ -933,6 +1052,7 @@ def delete_cal_run(d: Path):
 
     s = set_of(d)
     shutil.rmtree(d)
+    disk_changed()
     write_summary(report_dir(s, 'calibration'))
     fits = report_dir(s, 'delay_fit') / d.name
     if fits.is_dir():
@@ -995,6 +1115,7 @@ def delete_reports(s: Path) -> list[Path]:
     for p in paths:
         # Never follow a symlink out of the set: unlink the link itself
         shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+    disk_changed()
     return paths
 
 
@@ -1007,6 +1128,7 @@ def delete_set(s: Path):
     if why := deletable(s):
         raise PermissionError(why)
     shutil.rmtree(s)
+    disk_changed()
 
 
 def import_cal_run(src: Path, dest: Path):
@@ -1017,6 +1139,7 @@ def import_cal_run(src: Path, dest: Path):
     from mccs_data_qa.reports.run_stefcal import write_summary
 
     shutil.copytree(src, dest)
+    disk_changed()
     write_summary(dest.parent)
 
 
@@ -1146,6 +1269,48 @@ async def ask_reviewer() -> bool:
     return bool(initials)
 
 
+async def confirm(
+    title: str,
+    ok: str,
+    icon: str,
+    *,
+    body: str = '',
+    mono: str = '',
+    warn: str = '',
+    warn_color: str = 'orange-9',
+    color: str = 'primary',
+    typed: str = '',
+) -> bool:
+    """Ask before an action in a dialog; True if confirmed.
+
+    Args:
+        title (str): The question, e.g. 'Delete set X?'.
+        ok (str): Confirm button text; icon and color are its icon and colour.
+        body (str): Explanation under the title.
+        mono (str): Paths or names, in a monospace line.
+        warn (str): Consequence, in warn_color.
+        typed (str): Text the user must type before the confirm button enables, for the most destructive actions.
+    """
+    with ui.dialog() as dialog, ui.card().classes('max-w-lg'):
+        ui.label(title).classes('text-h6')
+        if body:
+            ui.label(body)
+        if mono:
+            ui.label(mono).classes('font-mono text-xs break-all')
+        if warn:
+            ui.label(warn).classes(f'text-{warn_color}')
+        box = ui.input(f'Type {typed} to confirm').props('dense outlined autofocus').classes('w-full') if typed else None
+        with ui.row().classes('w-full justify-end'):
+            ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
+            go = ui.button(ok, icon=icon, color=color, on_click=lambda: dialog.submit(True)).props('unelevated no-caps')
+        if box:
+            go.bind_enabled_from(box, 'value', backward=lambda v: v == typed)
+    answer = await dialog
+    confirmed = bool(answer) and (box is None or box.value == typed)
+    dialog.delete()
+    return confirmed
+
+
 def matches(query: str, text: str) -> bool:
     """Whether every word of a search is in text, ignoring case: 'dcp 2026-07' finds a set by tag and date."""
     text = text.lower()
@@ -1205,9 +1370,10 @@ def reviewer_chip():
 
 
 def brand(title: str):
-    """SKAO colours, fonts and logo, and the page title, at the start of a page's header."""
+    """SKAO colours, fonts, styles (report_ui.css) and logo, and the page title, at the start of a page's header."""
     ui.colors(**SKAO_COLORS, **{f'qa_{k}': v for k, v in QA_HEX.items()})
     ui.add_head_html(SKAO_HEAD)
+    ui.add_css(HERE / 'report_ui.css')
     ui.html((HERE / 'skao_logo.svg').read_text(), sanitize=False).classes('skao-logo w-20 mx-2')
     ui.label(title).classes('text-h6')
 
@@ -1367,8 +1533,13 @@ def index():
     view = {'run': STATE.pop('show_run', None) or latest_run(), 'n': 0, 'state': None, 'loading': False, 'open': set()}
     cards = {}  # Report name: dict of the card's live widgets
     runs = {}  # Run folder: last run on disk, read when first needed by a card
+    formed = set()  # Cards whose options form is built (on first showing it)
+    folder_items = {}  # Folder in the folder list: {'item', 'text'}; a set also has its icon, label, report icons, state
+    folder_ui = {}  # The folder list's search box ('query') and 'No folders match' label ('none')
 
     def browse(d: Path):
+        old = STATE['set']
+        same = d in folder_items and d.parent == STATE['dir']  # A set in the listed folder: the list stays
         STATE['dir'] = d
         if (d / SET_YAML).exists():
             # Stay in the parent folder, so the other sets are still listed
@@ -1378,7 +1549,13 @@ def index():
             follow_set(d)
             tabs.set_value(t_set)
             pick_options()
-        folder.refresh()
+        if same and STATE['dir'] == d.parent:
+            # Move the highlight rather than rebuild the whole list
+            if old in folder_items:
+                folder_items[old]['item'].classes(remove='skao-selected')
+            folder_items[d]['item'].classes(add='skao-selected')
+        else:
+            folder.refresh()
 
     def open_report(setdir: Path, name: str):
         browse(setdir)
@@ -1425,7 +1602,7 @@ def index():
                 last[0] = (status[0], note.value)
                 save(status[0], note.value)
                 by.set_text(f'by {reviewer()}, just now')
-                folder.refresh()
+                paint_folder()
             paint()
 
         paint()
@@ -1471,6 +1648,8 @@ def index():
     @ui.refreshable
     def folder():
         d = STATE['dir']
+        folder_items.clear()
+        folder_ui.clear()
         with ui.row().classes('w-full items-center no-wrap'):
             ui.button(icon='arrow_upward', on_click=lambda: browse(d.parent)).props('flat dense').tooltip('Up')
             ui.input('Folder', value=str(d)).classes('grow').on(
@@ -1479,8 +1658,8 @@ def index():
             ui.button(icon='table_view', on_click=show_set_table).props('flat dense').tooltip(
                 'Show the sets in this folder as a table'
             )
-        # Kept in STATE, so refreshing the list (a tag or QA edit) or browsing keeps the search
-        query = search_input('Search: a name, date or #tag', STATE['filter']).classes('w-full')
+        # Kept in STATE, so refreshing the list or browsing keeps the search
+        folder_ui['query'] = search_input('Search: a name, date or #tag', STATE['filter']).classes('w-full')
         if not d.is_dir():
             ui.label('Not a folder').classes('text-negative')
             return
@@ -1490,49 +1669,63 @@ def index():
             (p for p in d.iterdir() if p.is_dir() and not p.name.startswith('.')),
             key=lambda p: station_key(p.name),
         )
-        items = []  # (item, its searchable text)
+        # Built bare, then filled by paint_folder(), which also updates it in place on QA, tag and report changes.
+        # Native title tooltips: hundreds of ui.tooltip components make the drawer slow to draw.
         with ui.list().props('dense separator').classes('w-full'):
             for p in subdirs:
-                is_set = (p / SET_YAML).exists()
-                tags = set_tags(p.name) if is_set else []
+                is_set = folder_item(p) is not None
                 with ui.item(on_click=lambda p=p: browse(p)).classes(
                     'skao-selected' if p == STATE['set'] else ''
                 ) as item:
-                    items.append((item, ' '.join([p.name, *(f'#{t}' for t in tags)])))
+                    w = folder_items[p] = {'item': item, 'text': p.name}
                     # Quasar's 56px avatar column leaves too little room for the name beside 5 report icons
                     with ui.item_section().props('avatar').style('min-width: 36px'):
-                        if is_set:
-                            qa = set_qa(p)
-                            ui.icon('dataset', color=qa_color(qa)).tooltip(f'Set QA: {qa.replace("_", " ")}')
-                        else:
-                            ui.icon('folder', color='grey')
+                        icon = ui.icon('dataset' if is_set else 'folder', color='grey')
                     with ui.item_section():
                         # Truncate rather than run under the report icons
                         label = ui.label(p.name).classes('ellipsis')
-                        if tags:
-                            label.tooltip(' '.join(f'#{t}' for t in tags))
-                    done = [n for n in SCRIPTS if (run_dir(p, n) / 'index.html').exists()] if is_set else []
-                    if done:
-                        with ui.item_section().props('side'), ui.row().classes('gap-1 no-wrap'):
-                            for n in done:
-                                ui.icon(INFO[n][0], size='xs', color='grey-7').classes(
-                                    'cursor-pointer hover:text-primary'
-                                ).tooltip(f'Open the {INFO[n][1]} report').on(
-                                    'click.stop', lambda p=p, n=n: open_report(p, n)
-                                )
-        none = ui.label('No folders match').classes('text-xs text-grey-7 q-pa-sm')
+                    if is_set:
+                        with ui.item_section().props('side') as side, ui.row().classes('gap-1 no-wrap') as icons:
+                            pass
+                        w |= {'icon': icon, 'label': label, 'side': side, 'reports': icons, 'state': None}
+        folder_ui['none'] = ui.label('No folders match').classes('text-xs text-grey-7 q-pa-sm')
+        folder_ui['query'].on_value_change(folder_search)
+        paint_folder()
 
-        def search():
-            # Hide rather than refresh, so the box keeps its focus while typing
-            STATE['filter'] = query.value or ''
-            shown = 0
-            for item, text in items:
-                item.set_visibility(matches(STATE['filter'], text))
-                shown += item.visible
-            none.set_visibility(bool(items) and not shown)
+    def paint_folder():
+        """Update the folder list's set QA icons, tags and report icons in place, sending only what changed."""
+        for p, w in folder_items.items():
+            info = folder_item(p) if 'icon' in w else None
+            if info is None:  # Not a set, or deleted since: the next browse rebuilds the list
+                continue
+            qa, done = info
+            tags = tuple(set_tags(p.name))
+            if (info, tags) == w['state']:
+                continue
+            w['state'] = (info, tags)
+            w['icon'].props['color'] = qa_color(qa)
+            set_tip(w['icon'], f'Set QA: {qa.replace("_", " ")}')
+            set_tip(w['label'], ' '.join(f'#{t}' for t in tags) or p.name)
+            w['text'] = ' '.join([p.name, *(f'#{t}' for t in tags)])
+            w['side'].set_visibility(bool(done))
+            w['reports'].clear()
+            with w['reports']:
+                for n in done:
+                    i = ui.icon(INFO[n][0], size='xs', color='grey-7').classes('cursor-pointer hover:text-primary')
+                    set_tip(i, f'Open the {INFO[n][1]} report')
+                    i.on('click.stop', lambda p=p, n=n: open_report(p, n))
+        folder_search()
 
-        query.on_value_change(search)
-        search()
+    def folder_search():
+        """Show the folders with every word of the search box. Hides rather than refreshes, so the box keeps its focus."""
+        if 'none' not in folder_ui:
+            return
+        STATE['filter'] = folder_ui['query'].value or ''
+        shown = 0
+        for w in folder_items.values():
+            w['item'].set_visibility(matches(STATE['filter'], w['text']))
+            shown += w['item'].visible
+        folder_ui['none'].set_visibility(bool(folder_items) and not shown)
 
     @ui.refreshable
     def set_info():
@@ -1544,7 +1737,7 @@ def index():
         from mccs_data_qa.reports.report import station_key
 
         mark_row('Set QA', SET_QA, read_json(set_qa_path(s)), lambda status, note: save_set_qa(s, status, note))
-        tag_select(s.name, on_change=folder.refresh)  # The folder list shows tags on hover
+        tag_select(s.name, on_change=paint_folder)  # The folder list shows tags on hover
         meta = read_set(s)
         ui.label(f'Calibration set {meta.get("set_id", "?")}').classes('eyebrow')
         ui.label(s.name).classes('text-h6')
@@ -1589,14 +1782,29 @@ def index():
             b.props('unelevated no-caps').set_enabled(not outside)
             b.tooltip(outside or 'Delete the whole set folder: data, reports and QA marks')
 
+    def ensure_form(name: str, box):
+        """Build a card's options form the first time it is shown: building all six on every set click is slow."""
+        if name in formed:
+            return
+        formed.add(name)
+        script = SCRIPTS[name]
+        with box:
+            if script in PARSERS:
+                _options_form(script)
+            else:
+                ui.label('Loading options...').classes('text-xs')
+                view['loading'] = True  # tick() rebuilds the cards once the parsers are in
+
     def toggle_options(name: str, col):
         view['open'] ^= {name}
+        ensure_form(name, col)
         col.set_visibility(name in view['open'])
 
     @ui.refreshable
     def reports():
         cards.clear()
         runs.clear()
+        formed.clear()
         s = STATE['set']
         view['loading'] = False
         if s is None:
@@ -1655,7 +1863,9 @@ def index():
                         ui.button('Import', icon='download', on_click=lambda: import_dialog(s)).props(
                             'flat dense no-caps'
                         ).tooltip('Copy a calibration run from another set')
-                        ui.button('Add cal', icon='add', on_click=dlg.open).props('unelevated dense no-caps')
+                        ui.button(
+                            'Add cal', icon='add', on_click=lambda dlg=dlg, opts=opts: (ensure_form('calibration', opts), dlg.open())
+                        ).props('unelevated dense no-caps')
                 else:
                     reason = ui.label().classes('text-xs text-orange-9')
                     with ui.row().classes('w-full items-center gap-1'):
@@ -1688,13 +1898,9 @@ def index():
                         ).props('unelevated dense no-caps')
                     opts = ui.column().classes('w-full gap-1')
                     opts.set_visibility(name in view['open'])
+                    if name in view['open']:
+                        ensure_form(name, opts)
                     opts_btn.on_click(lambda name=name, opts=opts: toggle_options(name, opts))
-                with opts:
-                    if script in PARSERS:
-                        _options_form(script)
-                    else:
-                        ui.label('Loading options...').classes('text-xs')
-                        view['loading'] = True
                 cards[name] = {
                     'badge': badge,
                     'qa': qa_badge,
@@ -1712,7 +1918,7 @@ def index():
     def status_of(d: Path) -> tuple:
         """(run, status text, badge colour, busy) of the run in a folder."""
         if d not in runs:
-            runs[d] = Run.load(d)
+            runs[d] = Run.load(d, with_log=False)
         r = RUNS.get(d) or runs[d]
         pos = queued(d)
         busy = bool(pos) or (r is not None and r.live)
@@ -1720,7 +1926,7 @@ def index():
             return r, f'queued #{pos}', STATUS_COLOR['queued'], busy
         if r is not None:
             return r, f'{r.status}, {ago(r.started)}', STATUS_COLOR.get(r.status, 'negative'), busy
-        if (d / 'index.html').exists():
+        if has_report(d):
             return r, 'done', STATUS_COLOR['done'], busy
         return r, 'not run', 'grey-5', busy
 
@@ -1729,7 +1935,7 @@ def index():
         out = []
         for d in dict.fromkeys(cal_runs(s) + cal_runs_coming(s)):
             _, status, color, busy = status_of(d)
-            qa = run_qa(d) if (d / 'index.html').exists() and not busy else 'unreviewed'
+            qa = run_qa(d) if has_report(d) and not busy else 'unreviewed'
             out.append((d, status, color, qa, qa_label(d, qa), cal_in_use(d)))
         return tuple(out)
 
@@ -1749,7 +1955,7 @@ def index():
                     ui.badge(label).props(f'rounded color={qa_color(qa)} text-color=primary')
                 ui.button(
                     icon='article', on_click=lambda d=d, name=name: show(run_for(d, name), t_report)
-                ).props('flat dense size=sm').tooltip('Report').set_enabled((d / 'index.html').exists())
+                ).props('flat dense size=sm').tooltip('Report').set_enabled(has_report(d))
                 ui.button(icon='terminal', on_click=lambda d=d, name=name: show(run_for(d, name), t_log)).props(
                     'flat dense size=sm'
                 ).tooltip('Log').set_enabled(status != 'not run' and not status.startswith('queued'))
@@ -1776,6 +1982,9 @@ def index():
         argv = script_argv(fields, values)
         sel = cards[name]['cal']
         cal_names = [] if sel is None or not sel.value else sel.value if sel.multiple else [sel.value]
+        if err := form_error(s, name, argv, [Path(n) for n in cal_names]):
+            ui.notify(f'Not queued: {err}', type='negative')
+            return
         sets = sorted(
             (p for p in s.parent.iterdir() if (p / SET_YAML).exists()), key=lambda p: station_key(p.name)
         )
@@ -1884,25 +2093,17 @@ def index():
         else:
             await run.io_bound(import_cal_run, src, dest)
             ui.notify(f'Imported {run_label(src)} as {run_label(dest)}')
-            folder.refresh()
+            paint_folder()
 
     async def confirm_delete(d: Path):
         """Ask, then delete a calibration run and its delay fits."""
         s = set_of(d)
         fits = report_dir(s, 'delay_fit') / d.name
-        with ui.dialog() as dialog, ui.card().classes('max-w-md'):
-            ui.label(f'Delete calibration run {d.name}?').classes('text-h6')
-            ui.label(f'This deletes {d.relative_to(s)}/, with its cal files, report and QA mark.')
-            if fits.is_dir():
-                ui.label(f'It also deletes its delay fits in {fits.relative_to(s)}/.').classes('text-orange-9')
-            with ui.row().classes('w-full justify-end'):
-                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
-                ui.button(
-                    'Delete', icon='delete', color='negative', on_click=lambda: dialog.submit(True)
-                ).props('unelevated no-caps')
-        ok = await dialog
-        dialog.delete()
-        if not ok:
+        if not await confirm(
+            f'Delete calibration run {d.name}?', 'Delete', 'delete', color='negative',
+            body=f'This deletes {d.relative_to(s)}/, with its cal files, report and QA mark.',
+            warn=f'It also deletes its delay fits in {fits.relative_to(s)}/.' if fits.is_dir() else '',
+        ):
             return
         if why := cal_in_use(d):
             ui.notify(f'Not deleted: {why}')
@@ -1914,7 +2115,7 @@ def index():
         if view['run'] and view['run'].dir in (d, fits):
             set_run(None)
         ui.notify(f'Deleted {run_label(d)}')
-        folder.refresh()
+        paint_folder()
 
     def forget_runs(s: Path):
         """Drop the runs of a set whose files were deleted, and stop showing one."""
@@ -1930,22 +2131,12 @@ def index():
         if why := deletable(s):
             ui.notify(f'Not deleted: {why}', type='warning')
             return
-        paths = report_paths(s)
-        with ui.dialog() as dialog, ui.card().classes('max-w-lg'):
-            ui.label(f'Delete the reports of {s.name}?').classes('text-h6')
-            ui.label(f'This permanently deletes these from {s / "reports"}/:')
-            ui.label(', '.join(p.name for p in paths)).classes('font-mono text-xs break-all')
-            ui.label('The data, conversion log and set QA mark are kept. This cannot be undone.').classes(
-                'text-orange-9'
-            )
-            with ui.row().classes('w-full justify-end'):
-                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
-                ui.button(
-                    'Delete reports', icon='delete_sweep', color='orange', on_click=lambda: dialog.submit(True)
-                ).props('unelevated no-caps')
-        ok = await dialog
-        dialog.delete()
-        if not ok:
+        if not await confirm(
+            f'Delete the reports of {s.name}?', 'Delete reports', 'delete_sweep', color='orange',
+            body=f'This permanently deletes these from {s / "reports"}/:',
+            mono=', '.join(p.name for p in report_paths(s)),
+            warn='The data, conversion log and set QA mark are kept. This cannot be undone.',
+        ):
             return
         try:
             gone = await run.io_bound(delete_reports, s)  # Checks deletable() again: a run may have started
@@ -1963,25 +2154,12 @@ def index():
         if why := deletable(s):
             ui.notify(f'Not deleted: {why}', type='warning')
             return
-        with ui.dialog() as dialog, ui.card().classes('max-w-lg'):
-            ui.label(f'Delete set {s.name}?').classes('text-h6')
-            ui.label('This permanently deletes the whole folder:')
-            ui.label(str(s)).classes('font-mono text-xs break-all')
-            ui.label(
-                f'Its UVX files, {SET_YAML}, every report and all QA marks go. This cannot be undone. '
-                'If its data is still on the server, it can be converted again from the Calibration browser.'
-            ).classes('text-negative')
-            name = ui.input(f'Type {s.name} to confirm').props('dense outlined autofocus').classes('w-full')
-            with ui.row().classes('w-full justify-end'):
-                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
-                go = ui.button(
-                    'Delete set', icon='delete_forever', color='negative', on_click=lambda: dialog.submit(True)
-                ).props('unelevated no-caps')
-            go.bind_enabled_from(name, 'value', backward=lambda v: v == s.name)
-        ok = await dialog
-        typed = name.value
-        dialog.delete()
-        if not ok or typed != s.name:
+        if not await confirm(
+            f'Delete set {s.name}?', 'Delete set', 'delete_forever', color='negative',
+            body='This permanently deletes the whole folder:', mono=str(s), typed=s.name, warn_color='negative',
+            warn=f'Its UVX files, {SET_YAML}, every report and all QA marks go. This cannot be undone. '
+            'If its data is still on the server, it can be converted again from the Calibration browser.',
+        ):
             return
         try:
             await run.io_bound(delete_set, s)  # Checks deletable() again: a run may have started
@@ -2082,29 +2260,24 @@ def index():
 
     async def confirm_rerun(s: Path, name: str, d: Path) -> bool:
         """Ask before a run overwrites an existing report."""
-        with ui.dialog() as dialog, ui.card().classes('max-w-md'):
-            ui.label(f'Re-run {INFO[name][1]} on {s.name}?').classes('text-h6')
-            ui.label(f'This overwrites the existing report in {d.relative_to(s)}/.')
-            if name in CALIBRATION:
-                ui.label(
-                    'It also replaces the cal files of this run that delay fit and sensitivity read.'
-                ).classes('text-orange-9')
-            with ui.row().classes('w-full justify-end'):
-                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
-                ui.button('Re-run', icon='replay', on_click=lambda: dialog.submit(True)).props(
-                    'unelevated no-caps'
-                )
-        ok = await dialog
-        dialog.delete()
-        return bool(ok)
+        return await confirm(
+            f'Re-run {INFO[name][1]} on {s.name}?', 'Re-run', 'replay',
+            body=f'This overwrites the existing report in {d.relative_to(s)}/.',
+            warn='It also replaces the cal files of this run that delay fit and sensitivity read.'
+            if name in CALIBRATION else '',
+        )
 
     async def on_run(name: str, script: str):
         s = STATE['set']
         d = card_dir(name)
+        fields, values = form_state(script)
+        argv, caldirs = script_argv(fields, values), picked_cals(s, cards[name]['cal'])
+        if err := form_error(s, name, argv, caldirs):
+            ui.notify(f'Not queued: {err}', type='negative')
+            return
         if (d / 'index.html').exists() and not await confirm_rerun(s, name, d):
             return
-        fields, values = form_state(script)
-        r = enqueue(s, name, script_argv(fields, values), d, picked_cals(s, cards[name]['cal']))
+        r = enqueue(s, name, argv, d, caldirs)
         if r:
             show(r)
         else:
@@ -2113,7 +2286,7 @@ def index():
     def update_card(s: Path, name: str, c: dict):
         d = card_dir(name)
         r, status, color, busy = status_of(d)
-        has_report = (d / 'index.html').exists()
+        done = has_report(d)
         n_runs = len(cal_runs(s)) if name == 'calibration' else 0
         if name == 'calibration':
             status, color = f'{n_runs} run{"s" * (n_runs != 1)}', 'positive' if n_runs else 'grey-5'
@@ -2143,11 +2316,11 @@ def index():
         )
         enabled = batch_ok and not busy and not reason
         changed = sum(values[f.dest] != v for f, v in zip(fields, default_values(fields).values(), strict=True))
-        qa = run_qa(d) if has_report and not busy and name != 'calibration' else 'unreviewed'
+        qa = run_qa(d) if done and not busy and name != 'calibration' else 'unreviewed'
         label = qa_label(d, qa)
         state = (
             *(status, color, note, start_now, enabled, batch_ok),
-            *(has_report, r is not None, changed, d, n_runs, label),
+            *(done, r is not None, changed, d, n_runs, label),
         )
         if state == c.get('state'):
             return
@@ -2164,15 +2337,15 @@ def index():
         c['reason'].set_text(note)
         c['reason'].set_visibility(bool(note))
         if start_now:
-            c['run'].set_text('Re-run' if has_report else 'Run')
-            c['run'].props(f'icon={"replay" if has_report else "play_arrow"}')
+            c['run'].set_text('Re-run' if done else 'Run')
+            c['run'].props(f'icon={"replay" if done else "play_arrow"}')
         else:
-            c['run'].set_text('Queue re-run' if has_report else 'Queue')
+            c['run'].set_text('Queue re-run' if done else 'Queue')
             c['run'].props('icon=playlist_add')
         c['run'].set_enabled(enabled)
         c['batch'].set_enabled(batch_ok)
         if c['opts']:
-            c['report'].set_enabled(has_report)
+            c['report'].set_enabled(done)
             c['log'].set_enabled(r is not None)
             c['opts'].set_text(f'Options ({changed} changed)' if changed else 'Options')
 
@@ -2193,9 +2366,9 @@ def index():
         status_label.set_visibility(not on_set_tab())
         if r is None:
             return
-        for line in r.lines[view['n'] :]:
-            log.push(line)
-        view['n'] = len(r.lines)
+        if lines := r.new_lines(view['n']):
+            log.push('\n'.join(lines))
+        view['n'] = r.n_lines
         took = f', {"running for" if r.live else "took"} {r.elapsed}' if r.elapsed else ''
         mem = f', {gib(r.rss)} memory' if r.live else ''
         mem += f' (peak {gib(r.peak_rss)})' if r.peak_rss else ''
@@ -2204,14 +2377,21 @@ def index():
         progress.set_text(r.progress)
         # Also watch the report file, as runs started by another process or before a restart
         # never change status here
-        path = r.report()
-        state = (r.status, path, path.stat().st_mtime if path else None)
+        state = (r.status, report_mtime(r.dir))
         if state != view['state']:
             view['state'] = state
             pick_options()
             report.refresh()
             files.refresh()
-            folder.refresh()
+            paint_folder()
+
+    async def warm_tick():
+        """Re-read what tick() shows in a worker thread, so tick() finds it cached; then show other processes' changes."""
+        s, r = STATE['set'], view['run']
+        dirs = [card_dir(n) for n in cards] if s else []
+        caldirs = [x for c in cards.values() for x in picked_cals(s, c['cal'])] if s else []
+        await run.io_bound(warm, warm_index, s, dirs, caldirs, list(folder_items), r.dir if r else None)
+        paint_folder()
 
     def toggle_tasks():
         if tasks_col.visible:
@@ -2234,7 +2414,6 @@ def index():
             'flat no-caps color=white'
         ).tooltip('Browse, convert and update the calibration sets')
         reviewer_chip()
-    ui.add_head_html(SETS_CSS)
     with ui.dialog() as set_table_dialog, ui.card().style('width: min(900px, 95vw); max-width: none'):
         with ui.row().classes('w-full items-center no-wrap'):
             set_table_title = ui.label().classes('text-subtitle1 grow')
@@ -2288,15 +2467,48 @@ def index():
                             'flat dense'
                         ).tooltip('Copy command')
                     progress = ui.label().classes('font-mono text-xs')
-                    log = ui.log(max_lines=10000).classes('w-full h-[70vh]')
+                    log = ui.log(max_lines=LOG_TAIL).classes('w-full h-[70vh]')
                 with ui.tab_panel(t_report):
                     report()
                 with ui.tab_panel(t_files):
                     files()
     pick_options()
     ui.timer(0.3, tick)
+    ui.timer(WARM_EVERY, warm_tick)
     if view['run']:
         show(view['run'])
+
+
+def warm_index(s: Path | None, dirs: list[Path], caldirs: list[Path], folders: list[Path], shown: Path | None):
+    """What the report page's tick() reads from disk, read in a worker thread (see warm()).
+
+    Args:
+        s: Selected set. dirs: its cards' run folders. caldirs: calibration runs picked on the cards.
+        folders: Folders in the folder list. shown: Run folder shown in the Log and Report tabs.
+    """
+    for p in folders:
+        folder_item(p)
+    if shown:
+        report_mtime(shown)
+    if s is None:
+        return
+    with contextlib.suppress(OSError):  # The set was deleted meanwhile
+        for d in [*dirs, *cal_runs(s), *delay_fit_runs(s)]:
+            if has_report(d):
+                qa_label(d, run_qa(d))
+        for d in caldirs:
+            has_cal_files(d)
+        read_set(s)
+        n_integrations(s)
+
+
+def warm_sets(root: Path, folders: list[Path]):
+    """What the Calibration browser's refresh_rows() reads from disk, read in a worker thread (see warm())."""
+    names = folder_names(root)
+    for d in folders:
+        if d.name in names:
+            with contextlib.suppress(OSError):
+                set_disk_state(d)
 
 
 # --- Calibration browser page: browse calibration_sets.xlsx, convert sets, update the database ----------------
@@ -2322,30 +2534,6 @@ DETAIL_COLS = ('Station ID', 'Observation ID', 'UTC Start', 'n_files', 'Duration
 CONVERT_SET_ARGS = ('set_id', 'xlsx', 'daq_dir', 'out_dir', 'list', 'quantise')
 LOSSY_STEP = 0.5  # mccs-convert-set's default step
 CONVERT, SPIDER = 'mccs_data_qa.convert_set', 'mccs_data_qa.cli'
-SETS_CSS = """<style>
-.sets-grid { --ag-font-family: 'Noto Sans', Verdana, sans-serif; --ag-font-size: 13px;
-  --ag-header-background-color: #EEF0F6; --ag-header-text-color: #0A1D45; --ag-accent-color: #AF0B62;
-  --ag-selected-row-background-color: #F7E6EF; --ag-row-hover-color: #F3F4F8; --ag-border-radius: 8px; }
-.sets-grid .ag-row.sets-failed { background-color: #FFF4F4; }
-.sets-grid .ag-row.sets-failed.ag-row-selected { background-color: #F7E6EF; }
-.sets-act { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-radius: 13px;
-  font: 600 12px 'Noto Sans', sans-serif; border: 1px solid transparent; cursor: pointer; line-height: 1; }
-.sets-act.primary { background: #0A1D45; color: #fff; }
-.sets-act.primary:hover { background: #AF0B62; }
-.sets-act.ghost { background: transparent; color: #0A1D45; border-color: #C9CEDB; }
-.sets-act.ghost:hover { border-color: #AF0B62; color: #AF0B62; }
-.sets-act.warn { background: #FFE3E4; color: #9B1C22; }
-.sets-act.busy { background: #EEF0F6; color: #5B6478; cursor: default; }
-.sets-spin { width: 10px; height: 10px; border: 2px solid #C9CEDB; border-top-color: #AF0B62; border-radius: 50%;
-  animation: sets-spin .8s linear infinite; }
-@keyframes sets-spin { to { transform: rotate(360deg); } }
-.sets-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px;
-  font-size: 12px; line-height: 18px; color: #0A1D45; }
-.sets-chip .material-icons, .sets-icons .material-icons { font-size: 15px; }
-.sets-icons { display: inline-flex; gap: 4px; color: #5B6478; }
-.sets-link { cursor: pointer; }
-.sets-link:hover .sets-chip, .sets-link:hover.sets-icons { outline: 1px solid #AF0B62; }
-</style>"""
 
 
 def _chip(color: str, text: str, icon: str = '') -> str:
@@ -2529,19 +2717,52 @@ def set_row_state(row: dict, existing: set[str]) -> dict:
         st['action'] = 'missing'
     if d.name not in existing:
         return st
+    disk = set_disk_state(d)
     # mccs-convert-set exits 1 if any EB failed, but still writes the yaml: offer a retry either way
-    rc = r.returncode if r is not None else read_json(conv / 'run.json').get('returncode')
+    rc = r.returncode if r is not None else disk['rc']
     if st['action'] == 'convert' and rc not in (0, None):
         st['action'] = 'failed'
-    if (d / SET_YAML).exists():
+    if disk['converted']:
         if st['action'] == 'convert':
             st['action'] = 'reconvert'
-        mark = read_json(set_qa_path(d))
-        st['qa'] = mark.get('status') or 'unreviewed'
-        tip = ', '.join(x for x in (by_line(mark), mark.get('note')) if x)
-        st['qa_tip'] = tip or 'Not reviewed yet: click to open the set and mark it'
-        st['reports'] = [n for n in SCRIPTS if (run_dir(d, n) / 'index.html').exists()]
+        st |= {k: disk[k] for k in ('qa', 'qa_tip', 'reports')}
     return st
+
+
+@disk_cache
+def set_disk_state(d: Path) -> dict:
+    """The parts of a set folder's grid row read from disk: its convert run's return code, whether it is
+    converted, and if so its set QA mark (+ tooltip) and reports. Don't change it: it is cached."""
+    st = {'rc': read_json(convert_dir(d) / 'run.json').get('returncode'), 'converted': (d / SET_YAML).exists()}
+    if st['converted']:
+        mark = read_json(set_qa_path(d))
+        tip = ', '.join(x for x in (by_line(mark), mark.get('note')) if x)
+        st |= {
+            'qa': mark.get('status') or 'unreviewed',
+            'qa_tip': tip or 'Not reviewed yet: click to open the set and mark it',
+            'reports': [n for n in SCRIPTS if has_report(run_dir(d, n))],
+        }
+    return st
+
+
+@disk_cache
+def folder_names(d: Path) -> frozenset[str]:
+    """Names in a folder, or none if it isn't one."""
+    return frozenset(p.name for p in d.iterdir()) if d.is_dir() else frozenset()
+
+
+@disk_cache
+def folder_item(p: Path) -> tuple[str, tuple[str, ...]] | None:
+    """(set QA mark, reports run) of a folder in the folder list, or None if it isn't a set."""
+    if not (p / SET_YAML).exists():
+        return None
+    return set_qa(p), tuple(n for n in SCRIPTS if has_report(run_dir(p, n)))
+
+
+def set_tip(element, text: str):
+    """Set an element's native tooltip (title attribute): far lighter than a ui.tooltip on every list item."""
+    if element.props.get('title') != text:
+        element.props['title'] = text  # Props is observable: this sends the update
 
 
 def folder_set_row(p: Path) -> dict:
@@ -2566,6 +2787,12 @@ def script_argv(fields: list[Field], values: dict) -> list[str]:
     model = values.get('cal_model')
     hidden = {d for d, models in CAL_MODEL_ONLY.items() if model and model not in models}
     return build_argv(fields, {f.dest: f.default if f.dest in hidden else values[f.dest] for f in fields})
+
+
+def form_error(setdir: Path, name: str, argv: list[str], caldirs: list[Path]) -> str:
+    """argparse's error for a report's argv with the set's arguments added, as `start_run()` will pass it, or ''."""
+    job = Job(setdir, name, argv, 0, run_dir(setdir, name), caldirs)
+    return argv_error(PARSERS[SCRIPTS[name]], set_argv(job) + argv)
 
 
 def convert_argv(fields: list[Field], values: dict) -> list[str]:
@@ -2605,8 +2832,8 @@ async def sets_page():
     values = FORM_VALUES.setdefault(CONVERT, default_values(fields) | {'lossy': False, 'step': LOSSY_STEP})
     spider = FORM_VALUES.setdefault(SPIDER, {'new': True, 'check': True, 'all': False, 'upload': True})
 
-    def existing() -> set[str]:
-        return {p.name for p in root.iterdir()} if root.is_dir() else set()
+    def existing() -> frozenset[str]:
+        return folder_names(root)
 
     def refresh_rows():
         """Push the rows whose action, QA, reports or tags changed, keeping the grid's filters, sort and scroll."""
@@ -2675,21 +2902,17 @@ async def sets_page():
             f'--out-dir={root}',
             *convert_argv(fields, values),
         ]
+        if err := argv_error(PARSERS[CONVERT], argv):
+            ui.notify(f'Not converted: {err}', type='negative')
+            return
         show_job(enqueue_tool(conv, CONVERT, argv))
         refresh_rows()
 
     async def confirm_reconvert(row: dict, d: Path) -> bool:
-        with ui.dialog() as dialog, ui.card().classes('max-w-md'):
-            ui.label(f'Re-convert set {row["set_id"]}?').classes('text-h6')
-            ui.label(f'This rewrites the UVX files and {SET_YAML} in {d}. Its reports are kept.')
-            with ui.row().classes('w-full justify-end'):
-                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
-                ui.button('Re-convert', icon='replay', on_click=lambda: dialog.submit(True)).props(
-                    'unelevated no-caps'
-                )
-        ok = await dialog
-        dialog.delete()
-        return bool(ok)
+        return await confirm(
+            f'Re-convert set {row["set_id"]}?', 'Re-convert', 'replay',
+            body=f'This rewrites the UVX files and {SET_YAML} in {d}. Its reports are kept.',
+        )
 
     def update_db():
         d = root / '.update_db'  # Hidden from the folder browser, and outside db/ so it isn't uploaded
@@ -2768,16 +2991,19 @@ async def sets_page():
         r = view['run']
         if r is None:
             return
-        for line in r.lines[view['n'] :]:
-            log.push(line)
-        view['n'] = len(r.lines)
+        if lines := r.new_lines(view['n']):
+            log.push('\n'.join(lines))
+        view['n'] = r.n_lines
         status, _ = tool_status(r)
         took = f', {"running for" if r.live else "took"} {r.elapsed}' if r.elapsed else ''
         job_title.set_text(f'{tool_label(r)}: {status}{took}')
         cmd.set_text(r.command)
         progress.set_text(r.progress)
 
-    ui.add_head_html(SETS_CSS)
+    async def warm_rows():
+        """Re-read the converted sets' row state in a worker thread, so refresh_rows() finds it cached."""
+        await run.io_bound(warm, warm_sets, root, [Path(r['folder']) for r in rows])
+
     with ui.header().classes('items-center gap-2'):
         ui.button(icon='arrow_back', on_click=lambda: ui.navigate.to('../')).props('flat round color=white').tooltip(
             'Back to the reports'
@@ -2894,8 +3120,9 @@ async def sets_page():
                         'flat dense'
                     ).tooltip('Copy command')
                 progress = ui.label().classes('font-mono text-xs')
-                log = ui.log(max_lines=10000).classes('w-full h-[40vh]')
+                log = ui.log(max_lines=LOG_TAIL).classes('w-full h-[40vh]')
     ui.timer(1.0, tick)
+    ui.timer(WARM_EVERY, warm_rows)
     ui.timer(5.0, reload_if_new)
     await ui.context.client.connected()
     await reload_if_new()
