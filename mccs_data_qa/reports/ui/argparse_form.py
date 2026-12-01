@@ -1,12 +1,20 @@
-"""argparse_form: Describe an argparse parser as form fields, and turn field values back into argv."""
+"""argparse_form: Describe an argparse parser as form fields, and turn field values back into argv.
+
+Also keeps each script's parser and form values for the UI (PARSERS, FORM_VALUES), and hides fields that only
+apply for some values of another field (hidden_dests()).
+"""
 
 import argparse
 import copy
+import importlib
 import shlex
 from dataclasses import dataclass
 
 # Field kinds. switch: store_true; select: choices; multiselect: choices with nargs '+'/'*';
-# number: int/float; list: nargs '+'/'*' without choices, as space-separated text; text: anything else
+# number: int/float; list: nargs '+'/'*' without choices, as space-separated text;
+# optional: an option with nargs '?' and a const (e.g. --lossy [STEP]), as a switch and a value; text: anything else
+PARSERS: dict[str, argparse.ArgumentParser] = {}  # By module
+FORM_VALUES: dict[str, dict] = {}  # Form values by module, shared by every page so options persist
 
 
 @dataclass
@@ -23,6 +31,12 @@ class Field:
     nargs: str | int | None
     choices: list | None
     type: type | None
+    const: object = None
+
+    @property
+    def value_key(self) -> str:
+        """Key of an 'optional' field's value in the form values; its own dest holds whether it is on."""
+        return f'{self.dest}_value'
 
 
 def _help(action: argparse.Action) -> str:
@@ -39,6 +53,8 @@ def _kind(action: argparse.Action) -> str:
         return 'switch'
     if not isinstance(action, argparse._StoreAction):
         raise NotImplementedError(f'argparse action {type(action).__name__} for {action.dest!r}')
+    if action.option_strings and action.nargs == '?' and action.const is not None:
+        return 'optional'
     multi = action.nargs in ('+', '*')
     if action.choices:
         return 'multiselect' if multi else 'select'
@@ -77,16 +93,21 @@ def form_fields(parser: argparse.ArgumentParser) -> list[Field]:
                     nargs=action.nargs,
                     choices=list(action.choices) if action.choices else None,
                     type=action.type,
+                    const=action.const,
                 )
             )
     return fields
 
 
 def default_values(fields: list[Field]) -> dict:
-    """Initial form value of each field, by dest. 'list' fields are text, 'multiselect' fields lists."""
+    """Initial form value of each field, by dest. 'list' fields are text, 'multiselect' fields lists, and
+    'optional' fields whether they are on, with their value under `Field.value_key`."""
     values = {}
     for f in fields:
-        if f.kind == 'switch':
+        if f.kind == 'optional':
+            values[f.dest] = f.default is not None
+            values[f.value_key] = f.const if f.default is None else f.default
+        elif f.kind == 'switch':
             values[f.dest] = bool(f.default)
         elif f.kind == 'multiselect':
             values[f.dest] = list(f.default or [])
@@ -114,21 +135,45 @@ def _number(f: Field, v) -> str:
     return str(int(v)) if f.type is int else repr(float(v))
 
 
-def build_argv(fields: list[Field], values: dict) -> list[str]:
+def hidden_dests(values: dict, only_when: dict[str, dict[str, tuple]]) -> set[str]:
+    """Dests of fields that don't apply to the form values.
+
+    Args:
+        values (dict): Form values.
+        only_when (dict): {controlling dest: {dest: values of the controlling field it applies for}}, e.g.
+            {'cal_model': {'sun_fwhm': ('sun+sky',)}}. Nothing is hidden while the controlling field is empty.
+    """
+    return {
+        dest
+        for ctrl, deps in only_when.items()
+        if values.get(ctrl)
+        for dest, allowed in deps.items()
+        if values[ctrl] not in allowed
+    }
+
+
+def build_argv(fields: list[Field], values: dict, hidden=()) -> list[str]:
     """Command-line arguments for form values: positionals first, then options that differ from their default.
 
     Args:
         fields (list[Field]): Output of `form_fields()`.
         values (dict): Value per dest, as from `default_values()`.
+        hidden: Dests of fields left at their default, e.g. from `hidden_dests()`.
 
     Returns:
         argv (list[str]): Arguments for the script's own parser. Single-valued options are `--flag=value`
             so that values starting with '-' parse.
     """
+    if hidden:
+        values = values | default_values([f for f in fields if f.dest in hidden])
     pos, opts = [], []
     for f in fields:
         v = values[f.dest]
-        if f.flag is None:
+        if f.kind == 'optional':
+            if v:
+                x = values.get(f.value_key) or f.const  # An empty value takes the const
+                opts.append(f'{f.flag}={_number(f, x) if f.type in (int, float) else x}')
+        elif f.flag is None:
             if f.nargs in ('+', '*'):
                 pos += _tokens(f, v)
             elif v not in (None, ''):
@@ -169,3 +214,15 @@ def argv_error(parser: argparse.ArgumentParser, argv: list[str]) -> str:
     except _ParseError as e:
         return str(e)
     return ''
+
+
+def load_parser(module: str) -> argparse.ArgumentParser:
+    """Import a script and keep its `build_parser()` in PARSERS. Can take seconds: call from a thread."""
+    PARSERS[module] = importlib.import_module(module).build_parser()
+    return PARSERS[module]
+
+
+def form_state(module: str, hide=()) -> tuple[list[Field], dict]:
+    """Form fields of a loaded script, without the dests in hide, and their values (kept in FORM_VALUES)."""
+    fields = [f for f in form_fields(PARSERS[module]) if f.dest not in hide]
+    return fields, FORM_VALUES.setdefault(module, default_values(fields))

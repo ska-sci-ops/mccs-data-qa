@@ -1,0 +1,360 @@
+"""calibration_browser.py: The Calibration browser page (`sets/`) of the report UI.
+
+Lists every set in `<db>/calibration_sets.xlsx`, converts a set into `--root` with mccs-convert-set, and updates
+the database (mccs-spider, then mccs-analyse). These run in their own queue (calsets.TOOLS), one at a time,
+alongside the reports. Registered by report_ui.main(); the grid columns are report_ui.set_columns().
+"""
+
+import json
+from pathlib import Path
+
+from nicegui import run, ui
+
+from mccs_data_qa.reports.ui import calsets
+from mccs_data_qa.reports.ui.argparse_form import (
+    PARSERS,
+    argv_error,
+    build_argv,
+    form_state,
+    load_parser,
+)
+from mccs_data_qa.reports.ui.calsets import (
+    CONVERT,
+    CONVERT_SET_ARGS,
+    SET_YAML,
+    SPIDER,
+    STATE,
+    TOOLS,
+    all_tags,
+    convert_dir,
+    load_sets,
+    save_set_tags,
+    set_of,
+    set_row_state,
+    set_tags,
+    tool_label,
+)
+from mccs_data_qa.reports.ui.disk import WARM_EVERY, warm
+from mccs_data_qa.reports.ui.jobs import Job, Run, ago
+from mccs_data_qa.reports.ui.report_ui import (
+    QUEUE_TIP,
+    TITLE,
+    queue_views,
+    report_theme,
+    set_columns,
+    tool_status,
+)
+from mccs_data_qa.reports.ui.ui_kit import (
+    GRID_OPTIONS,
+    LogView,
+    brand,
+    confirm,
+    options_form,
+    placeholder_run,
+    queue_menu,
+    reviewer_chip,
+    search_table,
+    tag_select,
+)
+
+SPIDER_FORM = {'new': True, 'check': True, 'all': False, 'upload': True}  # Update database options, kept across pages
+
+
+@ui.page('/sets/')
+async def sets_page():
+    """Calibration browser: a grid of calibration_sets.xlsx with a Convert button per set, and the database update."""
+    root, db = STATE['root'], STATE['db']
+    xlsx = db / 'calibration_sets.xlsx'
+    # Filled by reload_if_new() once the page is sent: reading the workbook can outlast the page's 3 s response_timeout
+    rows, details, by_id = [], {}, {}
+    view = {'set': None, 'mtime': None}
+    if CONVERT not in PARSERS:
+        load_parser(CONVERT)
+    fields, values = form_state(CONVERT, CONVERT_SET_ARGS)
+    spider = SPIDER_FORM
+
+    def refresh_rows():
+        """Push the rows whose action, QA, reports or tags changed, keeping the grid's filters, sort and scroll."""
+        names = calsets.folder_names(root)
+        changed, panel = [], False
+        for r in rows:
+            st = set_row_state(r, names)
+            diff = {k for k, v in st.items() if r[k] != v}
+            if diff:
+                r.update(st)
+                changed.append(r)
+                # The panel's tag editor shows its own edits: rebuilding it would drop the focus mid-typing
+                panel |= r['set_id'] == view['set'] and bool(diff - {'tags'})
+        if changed:
+            grid.run_grid_method('applyTransaction', {'update': changed})
+        if panel:
+            selected.refresh()
+
+    async def reload_if_new():
+        """Reload the grid when the database update rewrites calibration_sets.xlsx."""
+        mtime = xlsx.stat().st_mtime if xlsx.exists() else None
+        if mtime == view['mtime']:
+            return
+        first = view['mtime'] is None
+        view['mtime'] = mtime
+        try:
+            new, det = await run.io_bound(load_sets, xlsx, root)
+        finally:
+            grid.run_grid_method('setGridOption', 'loading', False)  # Don't leave the overlay up on a bad workbook
+        rows[:] = new
+        details.clear()
+        details.update(det)
+        by_id.clear()
+        by_id.update({r['set_id']: r for r in rows})
+        # rows is the list in grid.options, refilled in place; assigning grid.options would rebuild the grid
+        # and drop its filters and sort
+        grid.run_grid_method('setGridOption', 'rowData', rows)
+        updated.set_text(workbook_text())
+        empty.set_visibility(not rows)
+        refresh_rows()
+        if not first:
+            ui.notify(f'Reloaded {len(rows)} calibration sets')
+
+    def workbook_text() -> str:
+        return f'{xlsx.name}, updated {ago(view["mtime"])}' if view['mtime'] else f'No {xlsx}'
+
+    def open_in_reports(d: Path):
+        STATE['dir'], STATE['set'] = d.parent, d
+        ui.navigate.to('../')
+
+    def show_tool(d: Path, job: Job | None = None):
+        """Show the convert / database-update job in a folder: its run, or the queued job until it starts."""
+        r = TOOLS.runs.get(d)
+        if job is None:
+            job = TOOLS.job(d)
+        log.show(placeholder_run(job) if job and not (r and r.live) else r or Run.load(d))
+
+    async def convert(row: dict):
+        d = Path(row['folder'])
+        conv = convert_dir(d)
+        if row['action'] == 'missing':
+            ui.notify(f'Set {row["set_id"]} is no longer on disk: nothing to convert')
+            return
+        if row['action'] == 'running' or row['action'].startswith('queued'):
+            show_tool(conv)
+            return
+        if (d / SET_YAML).exists() and not await confirm_reconvert(row, d):
+            return
+        argv = [
+            str(row['set_id']),
+            f'--xlsx={xlsx}',
+            f'--daq-dir={STATE["daq_dir"]}',
+            f'--out-dir={root}',
+            *build_argv(fields, values),
+        ]
+        if err := argv_error(PARSERS[CONVERT], argv):
+            ui.notify(f'Not converted: {err}', type='negative')
+            return
+        job = Job(conv, CONVERT, argv)
+        TOOLS.add(job)
+        show_tool(conv, job)
+        refresh_rows()
+
+    async def confirm_reconvert(row: dict, d: Path) -> bool:
+        return await confirm(
+            f'Re-convert set {row["set_id"]}?', 'Re-convert', 'replay',
+            body=f'This rewrites the UVX files and {SET_YAML} in {d}. Its reports are kept.',
+        )
+
+    def update_db():
+        d = root / '.update_db'  # Hidden from the folder browser, and outside db/ so it isn't uploaded
+        if ((r := TOOLS.runs.get(d)) and r.live) or TOOLS.position(d):
+            ui.notify('A database update is already running or queued')
+            return
+        if not (spider['new'] or spider['check']):
+            ui.notify('Nothing to update: tick Spider new folders or Update file availability')
+            return
+        argv = [str(STATE['daq_dir']), f'--outdir={db}', '--analyse']
+        argv += ['--no-spider'] * (not spider['new']) + ['--no-check-exists'] * (not spider['check'])
+        argv += ['--no-skip-existing'] * (spider['new'] and spider['all'])
+        argv += ['--no-upload'] * (not spider['upload'])
+        # Always a new job: finished runs stay in TOOLS.runs, so checking only for a run would never queue another
+        job = Job(d, SPIDER, argv)
+        TOOLS.add(job)
+        show_tool(d, job)
+
+    async def on_cell(e):
+        a = e.args
+        row = by_id.get((a.get('data') or {}).get('set_id'))
+        if row is None:
+            return
+        view['set'] = row['set_id']
+        selected.refresh()
+        col = a.get('colId')
+        if col == 'action':
+            await convert(row)
+        elif col in ('qa', 'reports') and (Path(row['folder']) / SET_YAML).exists():
+            open_in_reports(Path(row['folder']))
+
+    @ui.refreshable
+    def selected():
+        row = by_id.get(view['set'])
+        if row is None:
+            ui.label('Click a set to see its observations. Convert starts from the button on each row.').classes(
+                'text-xs text-grey-7'
+            )
+            return
+        d = Path(row['folder'])
+        converted = (d / SET_YAML).exists()
+        ui.label(f'Calibration {"run" if row.get("n_obs") == 1 else "set"} {row["set_id"]}').classes('eyebrow')
+        with ui.row().classes('w-full items-center gap-2'):
+            lst = f'LST {row["lst"]:.1f} h' if row.get('lst') is not None else ''
+            title = ' · '.join(x for x in ((row.get('date') or '')[:10], lst, row.get('day')) if x)
+            ui.label(title).classes('text-h6')
+            ui.space()
+            if converted:
+                ui.button('Open in reports', icon='open_in_new', on_click=lambda: open_in_reports(d)).props(
+                    'flat dense no-caps'
+                )
+            if (convert_dir(d) / 'run.json').exists() or convert_dir(d) in TOOLS.runs:
+                ui.button('Convert log', icon='terminal', on_click=lambda: show_tool(convert_dir(d))).props(
+                    'flat dense no-caps'
+                )
+            label = {'convert': 'Convert', 'reconvert': 'Re-convert', 'failed': 'Retry'}.get(row['action'])
+            ui.button(
+                label or {'missing': 'Not on disk'}.get(row['action']) or row['action'].capitalize(),
+                icon='sync',
+                on_click=lambda: convert(row),
+            ).props('unelevated dense no-caps').set_enabled(bool(label))
+        ui.label(str(d) + ('' if converted else '  (not converted)')).classes('text-xs text-grey-7 font-mono')
+        # Grid row now, not on the next tick
+        tag_select(set_tags(d.name), all_tags, lambda tags: (save_set_tags(d.name, tags), set_tags(d.name))[1],
+                   on_change=refresh_rows)
+        obs = details.get(row['set_id'], [])
+        if obs:
+            keys = list(obs[0])
+            cols = [{'name': k, 'label': k, 'field': k, 'align': 'left', 'sortable': True} for k in keys]
+            fmt = lambda k, v: '' if v is None else str(v)[:19].replace('T', ' ') if k == 'UTC Start' else str(v)
+            data = [{k: fmt(k, o[k]) for k in keys} for o in obs]
+            search_table(cols, data)
+
+    def tick():
+        refresh_rows()
+        r = log.tick(TOOLS)
+        if r is None:
+            return
+        status, _ = tool_status(r)
+        took = f', {"running for" if r.live else "took"} {r.elapsed}' if r.elapsed else ''
+        job_title.set_text(f'{tool_label(r)}: {status}{took}')
+
+    async def warm_rows():
+        """Re-read the converted sets' row state in a worker thread, so refresh_rows() finds it cached."""
+        await run.io_bound(warm, calsets.warm_sets, root, [Path(r['folder']) for r in rows])
+
+    report_theme()
+    with ui.header().classes('items-center gap-2'):
+        ui.button(icon='arrow_back', on_click=lambda: ui.navigate.to('../')).props('flat round color=white').tooltip(
+            'Back to the reports'
+        )
+        brand(TITLE)
+        ui.label('Calibration browser').classes('text-subtitle1 opacity-80')
+        ui.space()
+        queue_menu(
+            queue_views(
+                lambda r: (STATE.update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
+                lambda r: log.show(r),
+            ),
+            QUEUE_TIP,
+        )
+        reviewer_chip()
+
+    with ui.column().classes('w-full gap-3'):
+        with ui.row().classes('w-full items-center gap-2'):
+            search = (
+                ui.input(placeholder='Search all columns: a station, date, Night, FAILED...')
+                .props('dense outlined clearable')
+                .classes('w-96')
+            )
+            search.on_value_change(lambda e: grid.run_grid_method('setGridOption', 'quickFilterText', e.value or ''))
+            ui.button(
+                'Clear filters',
+                icon='filter_alt_off',
+                on_click=lambda: (search.set_value(''), grid.run_grid_method('setFilterModel', None)),
+            ).props('flat dense no-caps')
+            ui.button(
+                'CSV',
+                icon='download',
+                on_click=lambda: grid.run_grid_method('exportDataAsCsv', {'fileName': 'calibration_sets.csv'}),
+            ).props('flat dense no-caps').tooltip('Download the filtered rows')
+
+            def show_single(e):
+                """Swap the grid between calibration sets and single-station runs (its external filter)."""
+                ui.run_javascript(f'reportUI.single = {json.dumps(e.value)}')
+                grid.run_grid_method('onFilterChanged')
+
+            ui.switch('Show single-station sweeps', on_change=show_single).props('dense').tooltip(
+                'Show only sweeps no other station took at the same time. They convert to run_<date>_<LST> folders.'
+            )
+            ui.space()
+            updated = ui.label(workbook_text()).classes('text-xs text-grey-7')
+            with ui.button('Convert options', icon='tune').props('flat dense no-caps'):
+                with ui.menu().classes('p-3 w-96'), ui.column().classes('w-full gap-1'):
+                    ui.label('mccs-convert-set options').classes('eyebrow')
+                    ui.label("Used by every set's Convert button.").classes('text-xs text-grey-7')
+                    options_form(fields, values)
+            with ui.button('Update database', icon='cloud_sync').props('unelevated dense no-caps'):
+                with ui.menu().classes('p-3 w-96') as db_menu, ui.column().classes('w-full gap-1'):
+                    ui.label('Update database').classes('eyebrow')
+                    ui.label(
+                        f'Runs mccs-spider on {STATE["daq_dir"]}, then mccs-analyse, rewriting {db}/latest.csv '
+                        'and calibration_sets.xlsx. The table reloads when it finishes.'
+                    ).classes('text-xs text-grey-7')
+                    ui.checkbox('Spider new folders').bind_value(spider, 'new')
+                    ui.switch('Re-spider every folder (slow)').bind_value(spider, 'all').bind_visibility_from(
+                        spider, 'new'
+                    ).classes('ml-8')
+                    ui.checkbox('Update file availability').bind_value(spider, 'check')
+                    ui.label(
+                        'Re-checks which observations in latest.csv are still on the server, for the On disk column.'
+                    ).classes('text-xs text-grey-7 ml-8')
+                    ui.switch('Upload to acacia (rclone)').bind_value(spider, 'upload')
+                    ui.button(
+                        'Update now', icon='play_arrow', on_click=lambda: (db_menu.close(), update_db())
+                    ).props('unelevated no-caps')
+        empty = ui.label(f'No {xlsx} yet: run Update database to build it.').classes('text-orange-9')
+        empty.set_visibility(not xlsx.exists())
+        grid = ui.aggrid(
+            {
+                'columnDefs': set_columns(),
+                'rowData': rows,
+                # Loading overlay until reload_if_new() fills the rows; with no workbook there is nothing to load
+                'loading': xlsx.exists(),
+                **GRID_OPTIONS,
+                'defaultColDef': GRID_OPTIONS['defaultColDef'] | {'filter': 'agTextColumnFilter', 'floatingFilter': True},
+                ':getRowId': 'reportUI.setId',
+                ':rowClassRules': 'reportUI.failedRow',
+                # Calibration sets by default; the 'Show single-station sweeps' switch swaps in the one-station runs.
+                # An external filter, so Clear filters and reloads keep it
+                ':isExternalFilterPresent': '() => true',
+                ':doesExternalFilterPass': 'reportUI.singleFilter',
+                'rowSelection': {'mode': 'singleRow', 'checkboxes': False, 'enableClickSelection': True},
+                'pagination': True,
+                'paginationPageSize': 50,
+                'paginationPageSizeSelector': [25, 50, 100, 500],
+            },
+            auto_size_columns=False,
+        ).classes('ui-grid w-full').style('height: 62vh')
+        grid.on('cellClicked', on_cell)
+
+        with ui.row().classes('w-full no-wrap items-start gap-3'):
+            with ui.card().props('flat bordered').classes('w-1/2'):
+                selected()
+            with ui.card().props('flat bordered').classes('w-1/2'):
+                ui.label('Job log').classes('eyebrow')
+                ui.label(
+                    'Pick a conversion or database update from Queue. They run one at a time, alongside the reports.'
+                ).classes('text-xs text-grey-7')
+                job_title = ui.label('No job selected').classes('text-subtitle1 mt-2')
+                log = LogView('40vh')
+    if shown := STATE.pop('show_tool', None):  # Picked in the report page's Queue menu
+        log.show(shown)
+    ui.timer(1.0, tick)
+    ui.timer(WARM_EVERY, warm_rows)
+    ui.timer(5.0, reload_if_new)
+    await ui.context.client.connected()
+    await reload_if_new()

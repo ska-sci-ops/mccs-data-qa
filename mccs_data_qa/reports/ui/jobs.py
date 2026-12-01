@@ -1,0 +1,403 @@
+"""jobs: Run scripts as subprocesses from a UI, one at a time per queue, streaming their output.
+
+A Job waits in a JobQueue; when the queue starts it, it becomes a Run, which streams the script's output into
+memory (the last LOG_TAIL lines) and `<run folder>/run.log`, and records its outcome in `run.json`.
+"""
+
+import asyncio
+import codecs
+import contextlib
+import itertools
+import json
+import os
+import re
+import shlex
+import signal
+import sys
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+
+import psutil
+from loguru import logger
+from nicegui import background_tasks
+
+from mccs_data_qa.reports.ui.disk import disk_cache, write_json
+
+ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+LOG_TAIL = 3000  # Lines of a run's log kept and shown; the whole log is in its run.log
+PACKAGE = 'mccs_data_qa.reports'  # Where a script given by its bare name lives
+
+
+def ago(t: float) -> str:
+    """Time since t, e.g. '5 min ago'."""
+    m = (time.time() - t) / 60
+    if m < 1:
+        return 'just now'
+    if m < 60:
+        return f'{m:.0f} min ago'
+    return f'{m / 60:.0f} h ago' if m < 48 * 60 else f'{m / 1440:.0f} d ago'
+
+
+def gib(n: int) -> str:
+    """Bytes as GiB, e.g. '12.3 GiB'."""
+    return f'{n / 2**30:.1f} GiB'
+
+
+def module_of(script: str) -> str:
+    """Module run with `python -m`: a report script's bare name, or a dotted module."""
+    return script if '.' in script else f'{PACKAGE}.{script}'
+
+
+@dataclass
+class Run:
+    """A script run, live or loaded from its run folder."""
+
+    dir: Path
+    script: str
+    argv: list[str]
+    started: float
+    live: bool = False
+    lines: deque = field(default_factory=lambda: deque(maxlen=LOG_TAIL))  # The last LOG_TAIL lines
+    n_lines: int = 0  # Lines ever added, so a viewer knows which are new once old ones drop off
+    progress: str = ''
+    returncode: int | None = None
+    cancelled: bool = False
+    finished: float | None = None
+    proc: asyncio.subprocess.Process | None = None
+    rss: int = 0  # Memory of the script and the processes it started, bytes, while running
+    peak_rss: int = 0
+
+    @property
+    def status(self) -> str:
+        """One of running, done, failed (code), cancelled, interrupted."""
+        if self.returncode is None:
+            return 'running' if self.live else 'interrupted'
+        if self.cancelled:
+            return 'cancelled'
+        return 'done' if self.returncode == 0 else f'failed ({self.returncode})'
+
+    @property
+    def elapsed(self) -> str:
+        """Run time so far, or in total once finished, as h:mm:ss; '' if unknown."""
+        if not (self.live or self.finished):
+            return ''
+        return str(timedelta(seconds=int((self.finished or time.time()) - self.started)))
+
+    @property
+    def module(self) -> str:
+        return module_of(self.script)
+
+    @property
+    def command(self) -> str:
+        """The command line, for display."""
+        return shlex.join(['python', '-m', self.module, *self.argv])
+
+    def add(self, line: str):
+        """Add a line of output."""
+        self.lines.append(line)
+        self.n_lines += 1
+
+    def new_lines(self, seen: int) -> list[str]:
+        """Lines added since a viewer had seen `seen` of n_lines, at most the LOG_TAIL kept."""
+        k = min(self.n_lines - seen, len(self.lines))
+        return list(itertools.islice(self.lines, len(self.lines) - k, None)) if k > 0 else []
+
+    def report(self) -> Path | None:
+        """The report page, once the script has written it."""
+        path = self.dir / 'index.html'
+        return path if path.exists() else None
+
+    def save(self):
+        """Write run.json."""
+        meta = {
+            'script': self.script,
+            'argv': self.argv,
+            'started': self.started,
+            'returncode': self.returncode,
+            'cancelled': self.cancelled,
+            'finished': self.finished,
+            'peak_rss': self.peak_rss,
+        }
+        write_json(self.dir / 'run.json', meta)
+
+    @classmethod
+    def load(cls, path: Path, with_log: bool = True) -> 'Run | None':
+        """Load a run from its folder, or None if the UI never ran it or its run.json is unreadable.
+
+        with_log=False skips reading the end of its log, for when only its status is wanted.
+        """
+        if not (path / 'run.json').exists():
+            return None
+        try:
+            meta = json.loads((path / 'run.json').read_text())
+            log = path / 'run.log'
+            lines = deque(maxlen=LOG_TAIL)
+            if with_log and log.exists():
+                with open(log, errors='replace') as f:  # Streamed: a log can be far bigger than its tail
+                    lines.extend(line.rstrip('\n') for line in f)
+            return cls(
+                path,
+                meta['script'],
+                meta['argv'],
+                meta['started'],
+                lines=lines,
+                n_lines=len(lines),
+                returncode=meta['returncode'],
+                cancelled=meta.get('cancelled', False),
+                finished=meta.get('finished'),
+                peak_rss=meta.get('peak_rss', 0),
+            )
+        except (OSError, ValueError, KeyError) as err:
+            logger.warning(f'Cannot read {path / "run.json"}: {err!r}')
+            return None
+
+
+@dataclass
+class Job:
+    """A script waiting in a queue, with its arguments as they were when queued."""
+
+    dir: Path  # Run folder
+    script: str  # Bare report script name, or a dotted module
+    argv: list[str]  # Options, as shown in the queue
+    queued: float = field(default_factory=time.time)
+    priority: bool = False  # Queued ahead of the jobs without priority
+
+    def command_argv(self) -> list[str]:
+        """The arguments the script runs with."""
+        return self.argv
+
+
+QUEUES: list['JobQueue'] = []  # Every queue, so stop_all() reaches their runs
+
+
+class JobQueue:
+    """Jobs waiting to run, started one at a time, and the runs started since the UI started, by run folder.
+
+    Args:
+        ready: Whether a job can start now, besides no run of this queue being live. (default: always)
+        blocked: Why a job can't start alongside the live runs (run_now()), or ''. (default: never blocked)
+        on_finished: Called with each run that finishes, before the next job starts. Errors are logged.
+    """
+
+    def __init__(
+        self,
+        ready: Callable[[Job], bool] = lambda job: True,
+        blocked: Callable[[Job], str] = lambda job: '',
+        on_finished: Callable[[Run], None] | None = None,
+    ):
+        self.jobs: list[Job] = []  # Not started yet; in memory, so lost if the UI restarts
+        self.runs: dict[Path, Run] = {}
+        self.ready, self.blocked, self.on_finished = ready, blocked, on_finished
+        QUEUES.append(self)
+
+    def live(self) -> list[Run]:
+        return [r for r in self.runs.values() if r.live]
+
+    def running(self) -> Run | None:
+        """A run in progress, if any."""
+        return next((r for r in self.runs.values() if r.live), None)
+
+    def latest(self) -> Run | None:
+        """The most recently started run, preferring one still running."""
+        return max(self.runs.values(), key=lambda r: (r.live, r.started), default=None)
+
+    def position(self, d: Path) -> int | None:
+        """1-based queue position of the job with this run folder, or None if it is not queued."""
+        return next((i + 1 for i, j in enumerate(self.jobs) if j.dir == d), None)
+
+    def job(self, d: Path) -> Job | None:
+        """The queued job with this run folder, if any."""
+        return next((j for j in self.jobs if j.dir == d), None)
+
+    def add(self, job: Job) -> Run | None:
+        """Queue a job, then start whatever can start. Returns its run if it started straight away.
+
+        A job with priority goes ahead of those without, behind any with priority already queued.
+        """
+        if job.priority:
+            self.jobs.insert(next((i for i, j in enumerate(self.jobs) if not j.priority), len(self.jobs)), job)
+        else:
+            self.jobs.append(job)
+        self.start()
+        r = self.runs.get(job.dir)
+        return r if r and r.live else None
+
+    def start(self):
+        """Start the first queued job that can start now, if no run is live."""
+        if self.running():
+            return
+        job = next((j for j in self.jobs if self.ready(j)), None)
+        if job:
+            self.jobs.remove(job)
+            self._start(job)
+
+    def run_now(self, job: Job):
+        """Start a queued job straight away, alongside any running; the queue waits for all of them to finish."""
+        if job in self.jobs and not self.blocked(job):
+            self.jobs.remove(job)
+            self._start(job)
+
+    def move(self, job: Job, step: int):
+        """Move a queued job up (-1) or down (+1); nothing if it has left the queue."""
+        if job in self.jobs:
+            i = self.jobs.index(job)
+            self.jobs.insert(min(max(i + step, 0), len(self.jobs) - 1), self.jobs.pop(i))
+        self.start()
+
+    def remove(self, job: Job):
+        """Take a job out of the queue, if it is still there."""
+        if job in self.jobs:
+            self.jobs.remove(job)
+        self.start()
+
+    def clear(self):
+        self.jobs.clear()
+
+    def _start(self, job: Job) -> Run:
+        """Start a job's script, in its run folder."""
+        r = Run(job.dir, job.script, job.command_argv(), time.time(), live=True)
+        r.dir.mkdir(parents=True, exist_ok=True)
+        r.save()
+        self.runs[r.dir] = r
+        background_tasks.create(execute(r, self.on_finished, self.start))
+        return r
+
+
+async def _pump(r: Run, stream: asyncio.StreamReader, log):
+    """Copy a subprocess's output into the run's lines and log file, splitting tqdm redraws from lines."""
+    buf = ''
+    # Incremental, so a multibyte character split across reads (e.g. a tqdm bar) decodes whole
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+    while chunk := await stream.read(4096):
+        buf += decoder.decode(chunk)
+        *done, buf = buf.split('\n')
+        for line in done:
+            line = ANSI.sub('', line).rsplit('\r', 1)[-1]
+            r.add(line)
+            log.write(line + '\n')
+        log.flush()
+        r.progress = ANSI.sub('', buf).rsplit('\r', 1)[-1] if '\r' in buf else ''
+    if buf := buf + decoder.decode(b'', final=True):
+        line = ANSI.sub('', buf).rsplit('\r', 1)[-1]
+        r.add(line)
+        log.write(line + '\n')
+    r.progress = ''
+
+
+def tree_rss(pid: int) -> int:
+    """Resident memory of a process and all its descendants (e.g. loky workers), bytes; 0 if it has gone.
+
+    Pages shared between processes count once per process, so this overstates a little.
+    """
+    try:
+        root = psutil.Process(pid)
+        procs = [root, *root.children(recursive=True)]
+    except psutil.Error:
+        return 0
+    total = 0
+    for proc in procs:
+        with contextlib.suppress(psutil.Error):  # Exited since listed
+            total += proc.memory_info().rss
+    return total
+
+
+@disk_cache  # Shared by every tab's Queue menu
+def memory_use() -> tuple[int, int]:
+    """(used, limit) memory in bytes: of this container if it has a cgroup v2 limit (as in JupyterHub, where
+    the machine's figures are the host's), else of the machine."""
+    # Cgroup v2 only; v1 (memory/memory.limit_in_bytes) falls back to the machine's figures
+    cg = Path('/sys/fs/cgroup')
+    try:
+        limit = (cg / 'memory.max').read_text().strip()
+        if limit != 'max':
+            stat = dict(line.split() for line in (cg / 'memory.stat').read_text().splitlines())
+            # The working set, as kubectl top reports: page cache that can be dropped doesn't count
+            return int((cg / 'memory.current').read_text()) - int(stat.get('inactive_file', 0)), int(limit)
+    except (OSError, ValueError):
+        pass
+    vm = psutil.virtual_memory()
+    return vm.total - vm.available, vm.total
+
+
+async def _sample_memory(r: Run, every: float = 2):
+    """Track a run's memory, and its peak, until cancelled."""
+    while True:
+        r.rss = tree_rss(r.proc.pid)
+        r.peak_rss = max(r.peak_rss, r.rss)
+        await asyncio.sleep(every)
+
+
+async def execute(r: Run, on_finished: Callable[[Run], None] | None, then: Callable[[], None]):
+    """Run a script, streaming its output into the run, then call on_finished(r) and then() (start the next job)."""
+    env = {**os.environ, 'MPLBACKEND': 'Agg', 'PYTHONUNBUFFERED': '1'}
+    cmd = [sys.executable, '-m', r.module, *r.argv]
+    shutdown = False
+    sampler = None
+    try:
+        with open(r.dir / 'run.log', 'w') as log:
+            # Own session, so cancel also reaches the dask/loky workers the script starts
+            r.proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=r.dir,
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,
+            )
+            sampler = asyncio.create_task(_sample_memory(r))
+            await _pump(r, r.proc.stdout, log)
+            r.returncode = await r.proc.wait()
+    except asyncio.CancelledError:
+        # The UI is shutting down: start nothing else
+        shutdown = True
+        raise
+    finally:
+        if sampler:
+            sampler.cancel()
+        if r.returncode is None:
+            _kill_group(r, signal.SIGKILL)
+        r.rss = 0
+        r.finished = time.time()
+        r.live = False
+        r.save()
+        if not shutdown:
+            if on_finished:
+                try:
+                    on_finished(r)
+                except Exception:
+                    logger.exception(f'After {r.dir}')
+            then()
+
+
+def _kill_group(r: Run, sig: int):
+    """Signal a run's process group, if it started."""
+    if r.proc is None:
+        return
+    try:
+        os.killpg(r.proc.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+async def cancel_run(r: Run):
+    """Stop a run and everything it started; nothing if it has already finished."""
+    if not r.live or r.proc is None:
+        return
+    r.cancelled = True
+    _kill_group(r, signal.SIGTERM)
+    try:
+        await asyncio.wait_for(r.proc.wait(), 5)
+    except asyncio.TimeoutError:
+        pass
+    _kill_group(r, signal.SIGKILL)
+
+
+def stop_all():
+    """Kill every live run, as the UI shuts down."""
+    for q in QUEUES:
+        for r in q.live():
+            _kill_group(r, signal.SIGKILL)

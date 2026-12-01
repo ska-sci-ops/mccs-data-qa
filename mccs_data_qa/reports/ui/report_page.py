@@ -1,0 +1,845 @@
+"""report_page: Page template for running report scripts on items (folders) and reviewing their output.
+
+A ReportPage subclass says what an item is, where each task's runs go and what they need, through the hook methods
+below; the template lays out the page:
+
+- header: drawer and task toggles, brand and title, the selected item, the Queue menu, the page's own buttons and
+  the reviewer chip;
+- left drawer: a folder browser listing items with their state, searchable, and a table of the folder's items;
+- task cards, one per Task: status, why it can't run, runs to read, Report/Log/Options/Batch/Run, or a custom body;
+- the run shown: a picker of the item's runs, and Item, Log, Report and Files tabs.
+
+Make one instance per page load: `@ui.page('/') def index(): MyPage().build()`.
+"""
+
+import shlex
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from nicegui import run, ui
+
+from mccs_data_qa.reports.ui.argparse_form import PARSERS, Field, default_values, missing_required
+from mccs_data_qa.reports.ui.disk import WARM_EVERY, warm
+from mccs_data_qa.reports.ui.jobs import Job, JobQueue, Run, ago, cancel_run, gib, module_of
+from mccs_data_qa.reports.ui.ui_kit import (
+    GRID_OPTIONS,
+    STATUS_COLOR,
+    LogView,
+    QueueView,
+    brand,
+    confirm,
+    matches,
+    options_form,
+    queue_menu,
+    reviewer_chip,
+    search_input,
+    set_text,
+    set_tip,
+    theme,
+    url,
+)
+
+
+@dataclass
+class Task:
+    """A report script on the page, with its card.
+
+    Args:
+        picks: Runs the task reads, picked on its card: '' none, 'one', 'optional' (one or none) or 'many'.
+        pick_label: Label of that picker.
+        indent: Card shown indented under the one before.
+        compare: Opens on its comparison page: its Report button reads 'Compare'.
+        compare_tip: Tooltip of that button.
+        rerun_warn: Warning when a re-run overwrites a report.
+        card: Builds a custom card body instead of the default buttons: card(task, c), where c is the card's
+            widgets dict; it must add 'reason', 'run' and 'batch' (see ReportPage.reports()).
+    """
+
+    name: str
+    script: str
+    icon: str
+    title: str
+    desc: str
+    picks: str = ''
+    pick_label: str = ''
+    indent: bool = False
+    compare: bool = False
+    compare_tip: str = ''
+    rerun_warn: str = ''
+    card: Callable | None = None
+
+    @property
+    def module(self) -> str:
+        return module_of(self.script)
+
+
+@dataclass(frozen=True)
+class ItemState:
+    """How an item shows in the folder list: icon colour and tooltip, name tooltip, search text, tasks done."""
+
+    color: str
+    icon_tip: str
+    label_tip: str
+    text: str
+    done: tuple[str, ...]
+
+
+class ReportPage:
+    """Template of a report page. Subclasses set the attributes and implement the hooks."""
+
+    title = 'Reports'
+    item_tab = 'Item'  # Tab of the selected item
+    item_icon = 'dataset'
+    items_noun = 'items'  # What the items are called, e.g. 'sets'
+    search_placeholder = 'Search: a name'
+    no_item_text = 'Select an item from the folder panel.'
+    no_tasks_text = 'Select an item to run reports on it.'
+    queue_tip = 'Running, queued and recently completed jobs'  # Of the Queue menu button
+    labels: dict = {}  # Select labels of the forms, {dest: {choice: label}}
+    only_when: dict = {}  # Form fields that apply only for some values of another (argparse_form.hidden_dests())
+
+    def __init__(self, state: dict, queue: JobQueue, tasks: list[Task]):
+        """
+        Args:
+            state (dict): Kept across page loads: 'dir' browsed, 'set' item selected, 'filter' of the folder list,
+                and 'show_run', a run to show once (popped).
+            queue (JobQueue): Where the tasks run.
+            tasks (list): In card order.
+        """
+        self.state, self.queue = state, queue
+        self.tasks = {t.name: t for t in tasks}
+        # A run picked on another page, else the latest
+        self.view = {'run': state.pop('show_run', None) or queue.latest(), 'state': None, 'loading': False, 'open': set()}
+        self.cards = {}  # Task name: dict of the card's live widgets
+        self.runs = {}  # Run folder: last run on disk, read when first needed by a card
+        self.formed = set()  # Cards whose options form is built (on first showing it)
+        self.folder_items = {}  # Folder in the folder list: {'item', 'text'}; an item also has its widgets and state
+        self.folder_ui = {}  # The folder list's search box ('query') and 'No folders match' label ('none')
+
+    # --- Hooks: items ------------------------------------------------------------------------------------------
+
+    def is_item(self, p: Path) -> bool:
+        """Whether a folder is an item."""
+        raise NotImplementedError
+
+    def item_state(self, p: Path) -> ItemState | None:
+        """How a folder shows in the folder list, or None if it isn't an item. Called every tick: cache disk reads."""
+        raise NotImplementedError
+
+    def sort_key(self, p: Path):
+        """Order of folders in the folder list and batch dialog."""
+        return p.name
+
+    def item_panel(self, item: Path):
+        """Content of the Item tab."""
+
+    def table_columns(self) -> list[dict] | None:
+        """AG Grid columns of the folder's item table, or None for no table. Rows need a 'folder' field."""
+        return None
+
+    def table_row(self, p: Path) -> dict:
+        """Table row of an item (called in a worker thread)."""
+        raise NotImplementedError
+
+    # --- Hooks: tasks and runs ---------------------------------------------------------------------------------
+
+    def form(self, task: Task) -> tuple[list[Field], dict]:
+        """Form fields of a task whose parser is loaded (in PARSERS), and their values."""
+        raise NotImplementedError
+
+    def form_argv(self, fields: list[Field], values: dict) -> list[str]:
+        """A task form's argv."""
+        raise NotImplementedError
+
+    def run_dir(self, item: Path, task: Task, values: dict | None) -> Path:
+        """Run folder of a task on an item with these form values (None before its form is loaded)."""
+        raise NotImplementedError
+
+    def run_for(self, d: Path) -> Run | None:
+        """The run in a folder: live, or the last on disk."""
+        raise NotImplementedError
+
+    def runs_of(self, item: Path) -> list[Path]:
+        """Run folders of an item, for the run picker."""
+        return []
+
+    def run_name(self, d: Path) -> str:
+        """Name of a run folder in the run picker, e.g. '<task>/<run>'."""
+        return d.name
+
+    def item_of(self, d: Path) -> Path:
+        """Item of a run folder."""
+        raise NotImplementedError
+
+    def same_run(self, item: Path, r: Run) -> Run | None:
+        """The run of another item that matches a run, to keep showing the same report when the item changes."""
+        return None
+
+    def has_report(self, d: Path) -> bool:
+        return (d / 'index.html').exists()
+
+    def report_mtime(self, d: Path) -> float | None:
+        p = d / 'index.html'
+        return p.stat().st_mtime if p.exists() else None
+
+    def run_mark(self, task: Task, d: Path) -> tuple[str, str] | None:
+        """(chip text, colour) of a task's run's review mark, shown on its card, or None for none."""
+        return None
+
+    def unavailable(self, item: Path, task: Task, values: dict) -> str:
+        """Why a task can't run on an item with these form values, or ''."""
+        return ''
+
+    def warning(self, item: Path, task: Task, values: dict) -> str:
+        """A warning about form values that can run but probably shouldn't, or ''."""
+        return ''
+
+    def pick_options(self, item: Path, task: Task) -> list[str]:
+        """Runs a task can read on an item, by name, for its picker."""
+        return []
+
+    def picked_dirs(self, item: Path, names: list[str]) -> list[Path]:
+        """Folders of the runs picked by name."""
+        return []
+
+    def make_job(self, item: Path, task: Task, argv: list[str], d: Path, picked: list[Path]) -> Job:
+        raise NotImplementedError
+
+    def form_error(self, item: Path, task: Task, argv: list[str], picked: list[Path]) -> str:
+        """Why the task's argv won't parse, or ''."""
+        return ''
+
+    def batch_state(self, item: Path, task: Task, values: dict, names: list[str]) -> tuple[str, bool]:
+        """(why the task can't be queued on an item in a batch, or ''; whether it overwrites a report there)."""
+        return '', self.has_report(self.run_dir(item, task, values))
+
+    def label(self, d: Path) -> str:
+        """A run folder, in notifications."""
+        return str(d)
+
+    def card_status(self, item: Path, task: Task, d: Path, status: str, color: str) -> tuple[str, str]:
+        """Override a card's status badge."""
+        return status, color
+
+    def card_extra(self, item: Path, task: Task, c: dict, d: Path):
+        """Update a custom card's own widgets, when its state changes."""
+
+    def report_notice(self, r: Run) -> str:
+        """A notice above a run's report, or ''."""
+        return ''
+
+    def report_toolbar(self, r: Run):
+        """Widgets beside a run's report's Open button, e.g. its review mark."""
+
+    def theme(self):
+        """Load the page's styles, scripts and colours (see ui_kit.theme())."""
+        theme()
+
+    def header_buttons(self):
+        """The page's own header buttons, after the Queue menu."""
+
+    def queue_views(self) -> list[QueueView]:
+        """Queues in the Queue menu."""
+        return [QueueView(self.queue, 'Reports', lambda x: self.label(x.dir), self.show)]
+
+    def tick_extra(self):
+        """Called every tick, for a subclass's own live widgets."""
+
+    def warm_reads(self, item: Path | None, dirs: list[Path], picked: list[Path], folders: list[Path], shown: Path | None):
+        """What tick() reads from disk, read in a worker thread so tick() finds it cached (see disk.warm())."""
+        for p in folders:
+            self.item_state(p)
+
+    # --- Template --------------------------------------------------------------------------------------------
+
+    @property
+    def item(self) -> Path | None:
+        return self.state['set']
+
+    def build(self):
+        """Lay out the page and start its timers."""
+        self.theme()
+        with ui.header().classes('items-center gap-2'):
+            ui.button(icon='menu', on_click=lambda: drawer.toggle()).props('flat round color=white').tooltip(
+                'Show or hide the folder panel'
+            )
+            ui.button(icon='view_sidebar', on_click=self.toggle_tasks).props('flat round color=white').tooltip(
+                'Show or hide the report tasks'
+            )
+            brand(self.title)
+            self.item_title = ui.label().classes('text-subtitle1 opacity-80')
+            ui.space()
+            queue_menu(self.queue_views(), self.queue_tip)
+            self.header_buttons()
+            reviewer_chip()
+        columns = self.table_columns()
+        if columns:
+            with ui.dialog() as self.table_dialog, ui.card().style('width: min(900px, 95vw); max-width: none'):
+                with ui.row().classes('w-full items-center no-wrap'):
+                    self.table_title = ui.label().classes('text-subtitle1 grow')
+                    search_input(self.search_placeholder).classes('w-72').on_value_change(
+                        lambda e: self.table.run_grid_method('setGridOption', 'quickFilterText', e.value or '')
+                    )
+                    ui.button(icon='close', on_click=self.table_dialog.close).props('flat dense round')
+                self.table = ui.aggrid(
+                    {**GRID_OPTIONS, 'columnDefs': columns, 'rowData': [], ':getRowId': 'p => p.data.folder'},
+                    auto_size_columns=False,
+                ).classes('ui-grid w-full').style('height: 70vh')
+                self.table.on('cellClicked', self.open_from_table)
+        with ui.left_drawer(value=True, bordered=True).props('width=360') as drawer:
+            self.folder()
+        with ui.splitter(value=34).classes('w-full') as self.splitter:
+            with self.splitter.before, ui.column().classes('w-full pr-4 gap-2') as self.tasks_col:
+                with ui.row().classes('w-full items-center no-wrap'):
+                    ui.label('Reports').classes('eyebrow grow')
+                    ui.button(icon='chevron_left', on_click=self.toggle_tasks).props('flat dense').tooltip(
+                        'Hide the report tasks (show again from the header)'
+                    )
+                self.reports()
+            with self.splitter.after, ui.column().classes('w-full pl-4'):
+                with ui.row().classes('w-full items-center no-wrap gap-1'):
+                    self.run_item = ui.label().classes('text-subtitle1')
+                    self.run_pick = (
+                        ui.select({}, on_change=lambda e: self.pick_run(e.value))
+                        .props('dense borderless options-dense')
+                        .classes('text-subtitle1')
+                        .on('popup-show', lambda: self.pick_options_update())
+                    )
+                    self.status_label = ui.label('No run selected').classes('text-subtitle1 text-grey-7 grow ml-2')
+                    self.cancel_btn = ui.button(
+                        'Cancel', icon='stop', color='negative', on_click=lambda: cancel_run(self.view['run'])
+                    ).props('outline dense')
+                with ui.tabs(on_change=lambda: self.pick_options_update()).props(
+                    'active-color=primary indicator-color=secondary'
+                ) as self.tabs:
+                    self.t_item = ui.tab(self.item_tab)
+                    self.t_log = ui.tab('Log')
+                    self.t_report = ui.tab('Report')
+                    self.t_files = ui.tab('Files')
+                with ui.tab_panels(self.tabs, value=self.t_item).classes('w-full'):
+                    with ui.tab_panel(self.t_item):
+                        self.item_info()
+                    with ui.tab_panel(self.t_log):
+                        self.log = LogView('70vh')
+                    with ui.tab_panel(self.t_report):
+                        self.report()
+                    with ui.tab_panel(self.t_files):
+                        self.files()
+        self.pick_options_update()
+        ui.timer(0.3, self.tick)
+        ui.timer(WARM_EVERY, self.warm_tick)
+        if self.view['run']:
+            self.show(self.view['run'])
+
+    def toggle_tasks(self):
+        if self.tasks_col.visible:
+            self.view['tasks_width'] = self.splitter.value
+        self.tasks_col.set_visibility(not self.tasks_col.visible)
+        self.splitter.set_value(self.view.get('tasks_width', 34) if self.tasks_col.visible else 0)
+
+    def refresh_all(self):
+        """Rebuild the item panel, the cards and the folder list, after files changed under them."""
+        self.item_info.refresh()
+        self.reports.refresh()
+        self.folder.refresh()
+
+    # --- Folder browser --------------------------------------------------------------------------------------
+
+    def browse(self, d: Path):
+        old = self.item
+        same = d in self.folder_items and d.parent == self.state['dir']  # An item in the listed folder: the list stays
+        self.state['dir'] = d
+        if self.is_item(d):
+            # Stay in the parent folder, so the other items are still listed
+            self.state['dir'], self.state['set'] = d.parent, d
+            self.item_info.refresh()
+            self.reports.refresh()
+            self.follow_item(d)
+            self.tabs.set_value(self.t_item)
+            self.pick_options_update()
+        if same and self.state['dir'] == d.parent:
+            # Move the highlight rather than rebuild the whole list
+            if old in self.folder_items:
+                self.folder_items[old]['item'].classes(remove='skao-selected')
+            self.folder_items[d]['item'].classes(add='skao-selected')
+        else:
+            self.folder.refresh()
+
+    def open_report(self, item: Path, task: Task):
+        self.browse(item)
+        self.show(self.run_for(self.run_dir(item, task, None)), self.t_report)
+
+    async def show_table(self):
+        """Open the folder's item table, its rows read fresh (slow for many items, so in a thread)."""
+        d = self.state['dir']
+        self.table_title.set_text(f'{self.items_noun.capitalize()} in {d.name or d}')
+        self.table.options.update(rowData=[], loading=True)
+        self.table.update()
+        self.table_dialog.open()
+        items = [p for p in d.iterdir() if self.is_item(p)] if d.is_dir() else []
+        rows = await run.io_bound(lambda: [self.table_row(p) for p in items])
+        self.table.options.update(rowData=rows, loading=False)
+        self.table.update()
+
+    def open_from_table(self, e):
+        row = e.args.get('data') or {}
+        if row.get('folder'):
+            self.table_dialog.close()
+            self.browse(Path(row['folder']))
+
+    @ui.refreshable_method
+    def folder(self):
+        d = self.state['dir']
+        self.folder_items.clear()
+        self.folder_ui.clear()
+        with ui.row().classes('w-full items-center no-wrap'):
+            ui.button(icon='arrow_upward', on_click=lambda: self.browse(d.parent)).props('flat dense').tooltip('Up')
+            ui.input('Folder', value=str(d)).classes('grow').on(
+                'keydown.enter', lambda e: self.browse(Path(e.sender.value).expanduser())
+            )
+            if self.table_columns():
+                ui.button(icon='table_view', on_click=self.show_table).props('flat dense').tooltip(
+                    f'Show the {self.items_noun} in this folder as a table'
+                )
+        # Kept in the state, so refreshing the list or browsing keeps the search
+        self.folder_ui['query'] = search_input(self.search_placeholder, self.state['filter']).classes('w-full')
+        if not d.is_dir():
+            ui.label('Not a folder').classes('text-negative')
+            return
+        subdirs = sorted((p for p in d.iterdir() if p.is_dir() and not p.name.startswith('.')), key=self.sort_key)
+        # Built bare, then filled by paint_folder(), which also updates it in place on state changes.
+        # Native title tooltips: hundreds of ui.tooltip components make the drawer slow to draw.
+        with ui.list().props('dense separator').classes('w-full'):
+            for p in subdirs:
+                is_item = self.item_state(p) is not None
+                with ui.item(on_click=lambda p=p: self.browse(p)).classes(
+                    'skao-selected' if p == self.item else ''
+                ) as item:
+                    w = self.folder_items[p] = {'item': item, 'text': p.name}
+                    # Quasar's 56px avatar column leaves too little room for the name beside the task icons
+                    with ui.item_section().props('avatar').style('min-width: 36px'):
+                        icon = ui.icon(self.item_icon if is_item else 'folder', color='grey')
+                    with ui.item_section():
+                        # Truncate rather than run under the task icons
+                        label = ui.label(p.name).classes('ellipsis')
+                    if is_item:
+                        with ui.item_section().props('side') as side, ui.row().classes('gap-1 no-wrap') as icons:
+                            pass
+                        w |= {'icon': icon, 'label': label, 'side': side, 'reports': icons, 'state': None}
+        self.folder_ui['none'] = ui.label('No folders match').classes('text-xs text-grey-7 q-pa-sm')
+        self.folder_ui['query'].on_value_change(self.folder_search)
+        self.paint_folder()
+
+    def paint_folder(self):
+        """Update the folder list's item icons, tooltips and task icons in place, sending only what changed."""
+        for p, w in self.folder_items.items():
+            st = self.item_state(p) if 'icon' in w else None
+            if st is None or st == w['state']:  # Not an item, deleted since (the next browse rebuilds), or unchanged
+                continue
+            w['state'] = st
+            w['icon'].props['color'] = st.color
+            set_tip(w['icon'], st.icon_tip)
+            set_tip(w['label'], st.label_tip)
+            w['text'] = st.text
+            w['side'].set_visibility(bool(st.done))
+            w['reports'].clear()
+            with w['reports']:
+                for n in st.done:
+                    t = self.tasks[n]
+                    i = ui.icon(t.icon, size='xs', color='grey-7').classes('cursor-pointer hover:text-primary')
+                    set_tip(i, f'Open the {t.title} report')
+                    i.on('click.stop', lambda p=p, t=t: self.open_report(p, t))
+        self.folder_search()
+
+    def folder_search(self):
+        """Show the folders with every word of the search box. Hides rather than refreshes, so the box keeps its focus."""
+        if 'none' not in self.folder_ui:
+            return
+        self.state['filter'] = self.folder_ui['query'].value or ''
+        shown = 0
+        for w in self.folder_items.values():
+            w['item'].set_visibility(matches(self.state['filter'], w['text']))
+            shown += w['item'].visible
+        self.folder_ui['none'].set_visibility(bool(self.folder_items) and not shown)
+
+    @ui.refreshable_method
+    def item_info(self):
+        s = self.item
+        self.item_title.set_text(s.name if s else '')
+        if s is None:
+            ui.label(self.no_item_text)
+            return
+        self.item_panel(s)
+
+    # --- Task cards ------------------------------------------------------------------------------------------
+
+    def card_dir(self, task: Task) -> Path:
+        """Run folder of a card's task with its current options."""
+        return self.run_dir(self.item, task, self.form(task)[1] if task.module in PARSERS else None)
+
+    def ensure_form(self, task: Task, box):
+        """Build a card's options form the first time it is shown: building them all on every item click is slow."""
+        if task.name in self.formed:
+            return
+        self.formed.add(task.name)
+        with box:
+            if task.module in PARSERS:
+                options_form(*self.form(task), self.labels, self.only_when)
+            else:
+                ui.label('Loading options...').classes('text-xs')
+                self.view['loading'] = True  # tick() rebuilds the cards once the parsers are in
+
+    def toggle_options(self, task: Task, col):
+        self.view['open'] ^= {task.name}
+        self.ensure_form(task, col)
+        col.set_visibility(task.name in self.view['open'])
+
+    def picked(self, item: Path, c: dict) -> list[Path]:
+        """Folders of the runs picked on a card, or []."""
+        sel = c.get('pick')
+        if sel is None or not sel.value:
+            return []
+        return self.picked_dirs(item, sel.value if sel.multiple else [sel.value])
+
+    @ui.refreshable_method
+    def reports(self):
+        self.cards.clear()
+        self.runs.clear()
+        self.formed.clear()
+        self.view['loading'] = False
+        if self.item is None:
+            ui.label(self.no_tasks_text).classes('text-grey-7')
+            return
+        for task in self.tasks.values():
+            with ui.card().classes('w-full' + ' ui-indent' * task.indent).props('flat bordered'):
+                with ui.row().classes('w-full items-center no-wrap gap-3'):
+                    ui.icon(task.icon, size='md', color='primary')
+                    with ui.column().classes('grow gap-0'):
+                        with ui.row().classes('items-center gap-2'):
+                            ui.label(task.title).classes('text-subtitle1')
+                            badge = ui.badge().props('rounded')
+                            mark = ui.badge().props('rounded text-color=primary')
+                        ui.label(task.desc).classes('text-xs text-grey-7')
+                c = self.cards[task.name] = {'badge': badge, 'mark': mark, 'pick': None, 'report': None, 'log': None, 'opts': None}
+                if task.picks:
+                    multi = task.picks == 'many'
+                    sel = c['pick'] = ui.select([], label=task.pick_label, multiple=multi).classes('w-full')
+                    sel.props('use-chips' if multi else 'clearable' if task.picks == 'optional' else '')
+                if task.card:
+                    task.card(task, c)
+                else:
+                    self.default_card(task, c)
+
+    def default_card(self, task: Task, c: dict):
+        """Report and Log buttons, Options (a form shown on demand), Batch and Run."""
+        c['reason'] = ui.label().classes('text-xs text-orange-9')
+        with ui.row().classes('w-full items-center gap-1'):
+            # A task reading several runs opens on its comparison page
+            c['report'] = ui.button(
+                'Compare' if task.compare else 'Report',
+                icon='compare' if task.compare else 'article',
+                on_click=lambda: self.show(self.run_for(self.card_dir(task)), self.t_report),
+            ).props('flat dense no-caps')
+            if task.compare_tip:
+                c['report'].tooltip(task.compare_tip)
+            c['log'] = ui.button(
+                'Log', icon='terminal', on_click=lambda: self.show(self.run_for(self.card_dir(task)), self.t_log)
+            ).props('flat dense no-caps')
+        with ui.row().classes('w-full items-center gap-1'):
+            c['opts'] = ui.button('Options', icon='settings').props('flat dense no-caps color=grey-8')
+            ui.space()
+            c['batch'] = ui.button('Batch', icon='library_add', on_click=lambda: self.batch_dialog(task)).props(
+                'flat dense no-caps'
+            ).tooltip(f'Queue with these options on several {self.items_noun}')
+            c['run'] = ui.button(on_click=lambda: self.on_run(task)).props('unelevated dense no-caps')
+        opts = ui.column().classes('w-full gap-1')
+        opts.set_visibility(task.name in self.view['open'])
+        if task.name in self.view['open']:
+            self.ensure_form(task, opts)
+        c['opts'].on_click(lambda: self.toggle_options(task, opts))
+
+    def status_of(self, d: Path) -> tuple:
+        """(run, status text, badge colour, busy) of the run in a folder."""
+        if d not in self.runs:
+            self.runs[d] = Run.load(d, with_log=False)
+        r = self.queue.runs.get(d) or self.runs[d]
+        pos = self.queue.position(d)
+        busy = bool(pos) or (r is not None and r.live)
+        if pos:
+            return r, f'queued #{pos}', STATUS_COLOR['queued'], busy
+        if r is not None:
+            return r, f'{r.status}, {ago(r.started)}', STATUS_COLOR.get(r.status, 'negative'), busy
+        if self.has_report(d):
+            return r, 'done', STATUS_COLOR['done'], busy
+        return r, 'not run', 'grey-5', busy
+
+    def update_pick(self, item: Path, task: Task, sel):
+        """Refresh a card's run picker: runs done, newest first, then those going or queued."""
+        options = self.pick_options(item, task)
+        if options != sel.options:
+            if sel.multiple:
+                kept = [v for v in sel.value or [] if v in options]
+                sel.set_options(options, value=kept or options)
+            else:
+                sel.set_options(options, value=sel.value if sel.value in options else None)
+        if not sel.multiple and sel.value is None and options and task.picks != 'optional':
+            sel.set_value(options[0])
+
+    def update_card(self, item: Path, task: Task, c: dict):
+        d = self.card_dir(task)
+        r, status, color, busy = self.status_of(d)
+        status, color = self.card_status(item, task, d, status, color)
+        done = self.has_report(d)
+        fields, values = self.form(task) if task.module in PARSERS else ([], {})
+        reason = self.unavailable(item, task, values)
+        note = reason or self.warning(item, task, values)
+        if c['pick']:
+            self.update_pick(item, task, c['pick'])
+        picked = self.picked(item, c)
+        start_now = self.queue.running() is None and self.queue.ready(self.make_job(item, task, [], d, picked))
+        # A batch checks each item itself, so it needs only the options and picked runs
+        batch_ok = (
+            task.module in PARSERS
+            and not missing_required(fields, values)
+            and (not task.picks or task.picks == 'optional' or bool(picked))
+        )
+        enabled = batch_ok and not busy and not reason
+        changed = sum(values[f.dest] != v for f, v in zip(fields, default_values(fields).values(), strict=True))
+        mark = self.run_mark(task, d) if done and not busy else None
+        state = (status, color, note, start_now, enabled, batch_ok, done, r is not None, changed, d, mark)
+        if state == c.get('state'):
+            return
+        c['state'] = state
+        c['mark'].set_visibility(mark is not None)
+        if mark:
+            c['mark'].set_text(mark[0])
+            c['mark'].props(f'color={mark[1]}')
+        c['badge'].set_text(status)
+        c['badge'].props(f'color={color}')
+        c['reason'].set_text(note)
+        c['reason'].set_visibility(bool(note))
+        if start_now:
+            c['run'].set_text('Re-run' if done else 'Run')
+            c['run'].props(f'icon={"replay" if done else "play_arrow"}')
+        else:
+            c['run'].set_text('Queue re-run' if done else 'Queue')
+            c['run'].props('icon=playlist_add')
+        c['run'].set_enabled(enabled)
+        c['batch'].set_enabled(batch_ok)
+        if c['opts']:
+            c['report'].set_enabled(done)
+            c['log'].set_enabled(r is not None)
+            c['opts'].set_text(f'Options ({changed} changed)' if changed else 'Options')
+        self.card_extra(item, task, c, d)
+
+    async def confirm_rerun(self, item: Path, task: Task, d: Path) -> bool:
+        """Ask before a run overwrites an existing report."""
+        return await confirm(
+            f'Re-run {task.title} on {item.name}?', 'Re-run', 'replay',
+            body=f'This overwrites the existing report in {d.relative_to(item)}/.', warn=task.rerun_warn,
+        )
+
+    async def on_run(self, task: Task):
+        s = self.item
+        d = self.card_dir(task)
+        fields, values = self.form(task)
+        argv, picked = self.form_argv(fields, values), self.picked(s, self.cards[task.name])
+        if err := self.form_error(s, task, argv, picked):
+            ui.notify(f'Not queued: {err}', type='negative')
+            return
+        if self.has_report(d) and not await self.confirm_rerun(s, task, d):
+            return
+        r = self.queue.add(self.make_job(s, task, argv, d, picked))
+        if r:
+            self.show(r)
+        else:
+            ui.notify(f'Queued {self.label(d)} at position {self.queue.position(d)}')
+
+    async def batch_dialog(self, task: Task):
+        """Queue a task with the card's options, reading runs of the same names, on several items of the selected
+        item's folder."""
+        s = self.item
+        fields, values = self.form(task)
+        values = dict(values)  # The options as they are now
+        argv = self.form_argv(fields, values)
+        sel = self.cards[task.name]['pick']
+        names = [] if sel is None or not sel.value else sel.value if sel.multiple else [sel.value]
+        if err := self.form_error(s, task, argv, [Path(n) for n in names]):
+            ui.notify(f'Not queued: {err}', type='negative')
+            return
+        items = sorted((p for p in s.parent.iterdir() if self.is_item(p)), key=self.sort_key)
+        # Reads each item's files
+        states = await run.io_bound(lambda: [self.batch_state(p, task, values, names) for p in items])
+        boxes = {}
+        with ui.dialog() as dialog, ui.card().classes('w-[40rem] max-w-full'):
+            ui.label(f'Batch {task.title}').classes('text-h6')
+            d = self.run_dir(s, task, values)
+            if d != self.run_dir(s, task, None):  # Named from its options
+                ui.label(f'Run: {d.name}').classes('text-xs font-mono')
+            ui.label(f'Options on every {self.items_noun.removesuffix("s")}: {shlex.join(argv) or "defaults"}').classes('text-xs font-mono break-all')
+            if names:
+                ui.label(f'{task.pick_label}: {" ".join(names)}').classes('text-xs font-mono')
+            with ui.row().classes('w-full items-center gap-1'):
+                ui.label(f'{self.items_noun.capitalize()} in {s.parent.name}/').classes('eyebrow grow')
+                ui.button('All', on_click=lambda: tick_all(True)).props('flat dense no-caps')
+                ui.button('None', on_click=lambda: tick_all(False)).props('flat dense no-caps')
+            # Tall list with tight rows, so many items fit on screen at once
+            with ui.scroll_area().classes('w-full h-[65vh] border rounded'), ui.column().classes('w-full gap-0'):
+                for p, (reason, overwrites) in zip(items, states, strict=True):
+                    with ui.row().classes('w-full items-center no-wrap gap-2'):
+                        box = ui.checkbox(p.name, value=not reason and not overwrites, on_change=lambda: count())
+                        box.props('dense').set_enabled(not reason)
+                        if not reason:
+                            boxes[p] = box
+                        note = reason or ('re-run (overwrites)' if overwrites else '')
+                        ui.label(note).classes(f'text-xs {"text-orange-9" if reason else "text-grey-7"}')
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
+                go = ui.button(icon='playlist_add', on_click=lambda: dialog.submit(True)).props('unelevated no-caps')
+
+        def tick_all(on: bool):
+            for b in boxes.values():
+                b.value = on
+
+        def count():
+            n = sum(b.value for b in boxes.values())
+            go.set_text(f'Queue {n} run{"s" * (n != 1)}')
+            go.set_enabled(n > 0)
+
+        count()
+        ok = await dialog
+        dialog.delete()
+        if not ok:
+            return
+        n = 0
+        for p, b in boxes.items():
+            # Re-checked, as the queue may have changed while the dialog was open
+            if b.value and not self.batch_state(p, task, values, names)[0]:
+                self.queue.add(self.make_job(p, task, argv, self.run_dir(p, task, values), self.picked_dirs(p, names)))
+                n += 1
+        ui.notify(f'Queued {n} {task.title} run{"s" * (n != 1)}')
+
+    # --- The run shown ---------------------------------------------------------------------------------------
+
+    @ui.refreshable_method
+    def report(self):
+        r = self.view['run']
+        path = r.report() if r else None
+        if path is None:
+            ui.label('No report (index.html) in this run yet.')
+            return
+        if notice := self.report_notice(r):
+            ui.label(notice).classes('text-xs text-orange-9')
+        with ui.row().classes('w-full items-center no-wrap'):
+            self.report_toolbar(r)
+            ui.space()
+            ui.button(icon='open_in_new', on_click=lambda: ui.navigate.to(url(path), new_tab=True)).props(
+                'flat dense'
+            ).tooltip('Open in a new tab')
+        ui.element('iframe').props(f'src="{url(path)}"').classes('w-full').style('height: 78vh; border: 0')
+
+    @ui.refreshable_method
+    def files(self):
+        r = self.view['run']
+        for p in sorted(r.dir.rglob('*')) if r else []:
+            if p.is_file():
+                ui.link(p.relative_to(r.dir).as_posix(), url(p), new_tab=True)
+
+    def on_item_tab(self) -> bool:
+        return self.tabs.value in (self.t_item, self.item_tab)
+
+    def pick_options_update(self):
+        """List the item's summary (the Item tab) and its runs in the run picker."""
+        r = self.view['run']
+        s = self.item_of(r.dir) if r and not self.on_item_tab() else self.item
+        self.run_pick.set_visibility(s is not None)
+        self.run_item.set_visibility(s is not None)  # Else it still names an item just deleted
+        if s is None:
+            return
+        self.run_item.set_text(f'{s.name} /')
+        runs = [*self.runs_of(s), *([r.dir] if r and self.item_of(r.dir) == s else [])]
+        options = {str(s): 'summary'} | {str(d): self.run_name(d) for d in dict.fromkeys(runs)}
+        value = str(s) if self.on_item_tab() else (str(r.dir) if r else None)
+        # Setting options re-renders the select, which closes its open menu
+        if (options, value) != (self.run_pick.options, self.run_pick.value):
+            self.run_pick.set_options(options, value=value)
+
+    def pick_run(self, value: str | None):
+        if not value:
+            return
+        d = Path(value)
+        if self.is_item(d):
+            if not self.on_item_tab():
+                self.browse(d)
+        elif self.on_item_tab() or self.view['run'] is None or d != self.view['run'].dir:
+            self.show(self.run_for(d), None if self.on_item_tab() else self.tabs.value)
+
+    def show(self, r: Run | None, tab=None):
+        if r is None:
+            ui.notify('Not run from the UI yet')
+            return
+        self.set_run(r)
+        self.tabs.set_value(tab or (self.t_report if r.status == 'done' else self.t_log))
+
+    def set_run(self, r: Run | None):
+        """Show a run, or none, in the Log, Report and Files tabs."""
+        self.view.update(run=r, state=None)
+        self.log.show(r)
+        if r is None:  # tick() redraws the tabs only while a run is shown
+            self.pick_options_update()
+            self.report.refresh()
+            self.files.refresh()
+
+    def follow_item(self, d: Path):
+        """Show the same report of a newly selected item, or none if it has no such report."""
+        r = self.view['run']
+        if r is None or self.item_of(r.dir) == d:
+            return
+        self.set_run(self.same_run(d, r))
+
+    def forget(self, gone: Callable[[Path], bool]):
+        """Drop the runs in folders whose files were deleted, and stop showing one."""
+        for d in [d for d in [*self.queue.runs, *self.runs] if gone(d)]:
+            self.queue.runs.pop(d, None)
+            self.runs.pop(d, None)
+        if self.view['run'] and gone(self.view['run'].dir):
+            self.set_run(None)
+
+    # --- Timers ----------------------------------------------------------------------------------------------
+
+    def tick(self):
+        s = self.item
+        if self.view['loading'] and all(t.module in PARSERS for t in self.tasks.values()):
+            self.reports.refresh()
+        for name, c in self.cards.items():
+            self.update_card(s, self.tasks[name], c)
+        self.tick_extra()
+        r = self.log.tick(self.queue)  # Switches to a queued re-run of the shown folder once it starts
+        if r is not self.view['run']:
+            self.view.update(run=r, state=None)
+        self.cancel_btn.set_visibility(bool(r and r.live) and not self.on_item_tab())
+        self.status_label.set_visibility(not self.on_item_tab())
+        if r is None:
+            return
+        took = f', {"running for" if r.live else "took"} {r.elapsed}' if r.elapsed else ''
+        mem = f', {gib(r.rss)} memory' if r.live else ''
+        mem += f' (peak {gib(r.peak_rss)})' if r.peak_rss else ''
+        set_text(self.status_label, f'{r.status}{took}{mem}')
+        # Also watch the report file, as runs started by another process or before a restart
+        # never change status here
+        state = (r.status, self.report_mtime(r.dir))
+        if state != self.view['state']:
+            self.view['state'] = state
+            self.pick_options_update()
+            self.report.refresh()
+            self.files.refresh()
+            self.paint_folder()
+
+    async def warm_tick(self):
+        """Re-read what tick() shows in a worker thread, so tick() finds it cached; then show other processes' changes."""
+        s, r = self.item, self.view['run']
+        dirs = [self.card_dir(t) for t in self.tasks.values() if t.name in self.cards] if s else []
+        picked = [x for c in self.cards.values() for x in self.picked(s, c)] if s else []
+        await run.io_bound(warm, self.warm_reads, s, dirs, picked, list(self.folder_items), r.dir if r else None)
+        self.paint_folder()

@@ -1,0 +1,693 @@
+"""report_ui.py: Web UI for running the report scripts on calibration sets.
+
+Browse to a folder of calibration sets (subfolders holding `calibration_set.yaml` and one UVX sweep per
+station), pick a set to see its yaml, and run reports on it (see calsets.py for where they go and what they need).
+Delay fit and sensitivity read the runs picked on their cards. Runs one report at a time; others wait in a queue
+shared across sets, managed from the Queue button in the header. Quicklooks go to the front of the queue.
+
+The Calibration browser page (`sets/`, calibration_browser.py) lists every set in `<db>/calibration_sets.xlsx`,
+converts sets and updates the database.
+
+The report page is a report_page.ReportPage, built from ui_kit's components; the styles are in ui_kit.css and
+report_ui.css, and the sets grids' cell renderers in report_ui.js.
+
+Usage:
+    mccs-report-ui [--root DIR] [--db db] [--daq-dir DIR] [--port 8080] # then open http://127.0.0.1:8080
+
+In JupyterHub (needs jupyter-server-proxy), open <hub>/user/<name>/proxy/8080/ instead.
+"""
+
+import argparse
+import os
+import shlex
+from pathlib import Path
+
+from fastapi import HTTPException
+from fastapi.responses import FileResponse
+from loguru import logger
+from nicegui import app, run, ui
+
+from mccs_data_qa.reports.ui import calsets
+from mccs_data_qa.reports.ui.argparse_form import (
+    load_parser,
+)
+from mccs_data_qa.reports.ui.calsets import (
+    CALIBRATION,
+    CHOICE_LABELS,
+    DEFAULT_ROOT,
+    DELAY_CAL,
+    INDENTED,
+    INFO,
+    MULTI_CAL,
+    NEEDS_CAL,
+    ONLY_WHEN,
+    OPTIONAL_CAL,
+    QA_ICON,
+    REPORTS,
+    SCRIPTS,
+    SET_QA,
+    SET_YAML,
+    STATE,
+    TOOLS,
+    all_tags,
+    by_line,
+    cal_in_use,
+    cal_ready,
+    cal_runs,
+    cal_runs_coming,
+    delay_fit_runs,
+    deletable,
+    delete_cal_run,
+    delete_reports,
+    delete_set,
+    folder_item,
+    import_cal_run,
+    importable_sets,
+    n_integrations,
+    qa_choices,
+    qa_label,
+    read_set,
+    report_dir,
+    report_paths,
+    run_label,
+    run_name,
+    run_qa,
+    save_set_qa,
+    save_set_tags,
+    save_station_qa,
+    set_of,
+    set_qa_path,
+    set_stations,
+    set_tags,
+    station_marks,
+    tool_label,
+)
+from mccs_data_qa.reports.ui.disk import read_json
+from mccs_data_qa.reports.ui.jobs import Job, Run, ago, module_of, stop_all
+from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, Task
+from mccs_data_qa.reports.ui.ui_kit import (
+    STATUS_COLOR,
+    QueueView,
+    confirm,
+    mark_color,
+    mark_row,
+    search_table,
+    tag_select,
+    theme,
+)
+
+HERE = Path(__file__).parent
+TITLE = 'SKA-Low UV reports'
+
+
+def report_theme():
+    """ui_kit's theme with report_ui.css, and report_ui.js with the QA and report icons its renderers draw."""
+    data = {'qaIcon': QA_ICON, 'reports': {n: [INFO[n][0], INFO[n][1]] for n in INFO}}
+    theme(css=[HERE / 'report_ui.css'], js=[HERE / 'report_ui.js'], data={'reportUIData': data})
+
+
+@app.api_route('/files/{path:path}', methods=['GET', 'HEAD'])
+def serve_file(path: str):
+    """Serve files inside a set's `reports` folder, and nothing else on disk."""
+    p = Path('/', path).resolve()
+    reports = next((q for q in p.parents if q.name == 'reports'), None)
+    if reports is None or not (reports.parent / SET_YAML).exists() or not p.is_file():
+        raise HTTPException(404)
+    # Reports are rewritten in place on a re-run, so the browser must revalidate
+    return FileResponse(p, headers={'Cache-Control': 'no-cache'})
+
+
+def job_detail(job: calsets.ReportJob) -> str:
+    """Options, calibration runs read, and whether it waits for them, of a queued report."""
+    extra = shlex.join(job.argv) or 'default options'
+    if job.caldirs:
+        extra += f', cal {" ".join(d.name for d in job.caldirs)}'
+    return extra + (', waits for calibration' if not cal_ready(job) else '')
+
+
+def tool_status(r: Run) -> tuple[str, str]:
+    """(status text, badge colour) of a convert / database-update job."""
+    if pos := TOOLS.position(r.dir):
+        return f'queued #{pos}', STATUS_COLOR['queued']
+    return r.status, STATUS_COLOR.get(r.status, 'negative')
+
+
+def queue_views(show_report, show_tool) -> list[QueueView]:
+    """The Queue menu, the same on every page: reports, then conversions and database updates."""
+    return [
+        QueueView(
+            REPORTS, 'Reports', lambda x: run_label(x.dir), show_report, detail=job_detail,
+            tip='Run now, alongside the running report', idle='Reports started while another runs are queued here.',
+        ),
+        QueueView(
+            TOOLS, 'Conversions & database', tool_label, show_tool,
+            idle='Conversions and database updates started while another runs are queued here.',
+        ),
+    ]
+
+
+QUEUE_TIP = 'Running, queued and recently completed reports, conversions and database updates'
+
+
+def task_of(d: Path) -> str:
+    """Report name of a run folder: 'holo_suncal' for the Sun holography run, else its folder under reports/."""
+    s = set_of(d)
+    return 'holo_suncal' if d == calsets.run_dir(s, 'holo_suncal') else run_name(d).split('/')[0]
+
+
+async def preload_parsers():
+    """Import every script at startup, so the forms appear without waiting. A failed import is logged."""
+    for script in SCRIPTS.values():
+        try:
+            await run.io_bound(load_parser, module_of(script))
+        except Exception:
+            logger.exception(f'Cannot load the options of {script}')
+
+
+# --- Report page ----------------------------------------------------------------------------------------------
+
+
+class CalibrationPage(ReportPage):
+    """The report page: calibration sets in the folder browser, a card per report, and the set's QA and tags."""
+
+    title = TITLE
+    item_tab = 'Set'
+    items_noun = 'sets'
+    search_placeholder = 'Search: a name, date or #tag'
+    no_item_text = 'Select a calibration set from the folder panel.'
+    no_tasks_text = 'Select a calibration set to run reports on it.'
+    queue_tip = QUEUE_TIP
+    labels = CHOICE_LABELS
+    only_when = ONLY_WHEN
+
+    def __init__(self):
+        tasks = []
+        for name, script in SCRIPTS.items():
+            multi, optional = name in MULTI_CAL, name in OPTIONAL_CAL
+            tasks.append(
+                Task(
+                    name, script, *INFO[name],
+                    picks='many' if multi else 'optional' if optional else 'one' if name in NEEDS_CAL else '',
+                    pick_label=('Calibration runs' if multi else 'Calibration run') + ' (optional)' * optional,
+                    indent=name in INDENTED,
+                    compare=multi,
+                    compare_tip='Compare the delay fits of the calibration runs' if multi else '',
+                    rerun_warn='It also replaces the cal files of this run that delay fit and sensitivity read.'
+                    if name in CALIBRATION else '',
+                    card=self.calibration_card if name == 'calibration' else None,
+                )
+            )
+        super().__init__(STATE, REPORTS, tasks)
+
+    # --- Hooks ---
+
+    def theme(self):
+        report_theme()
+
+    def is_item(self, p: Path) -> bool:
+        return (p / SET_YAML).exists()
+
+    def item_state(self, p: Path) -> ItemState | None:
+        info = folder_item(p)
+        if info is None:
+            return None
+        qa, done = info
+        tags = [f'#{t}' for t in set_tags(p.name)]
+        return ItemState(mark_color(qa), f'Set QA: {qa.replace("_", " ")}', ' '.join(tags) or p.name,
+                         ' '.join([p.name, *tags]), done)
+
+    def sort_key(self, p: Path):
+        from mccs_data_qa.reports.report import (
+            station_key,  # Natural sort, so set614 comes before set1172
+        )
+
+        return station_key(p.name)
+
+    def table_columns(self) -> list[dict]:
+        return folder_columns()
+
+    def table_row(self, p: Path) -> dict:
+        return calsets.folder_set_row(p)
+
+    def form(self, task: Task):
+        return calsets.report_form(task.name)
+
+    def form_argv(self, fields, values):
+        return calsets.form_argv(fields, values)
+
+    def run_dir(self, item: Path, task: Task, values: dict | None) -> Path:
+        return calsets.run_dir(item, task.name, values)
+
+    def run_for(self, d: Path) -> Run | None:
+        return calsets.run_for(d, task_of(d))
+
+    def runs_of(self, item: Path) -> list[Path]:
+        return calsets.set_runs(item)
+
+    def run_name(self, d: Path) -> str:
+        return run_name(d)
+
+    def item_of(self, d: Path) -> Path:
+        return set_of(d)
+
+    def same_run(self, item: Path, r: Run) -> Run | None:
+        rel = run_name(r.dir)
+        name = rel.split('/')[0]
+        return calsets.run_for(item / 'reports' / rel, name) or calsets.run_for(report_dir(item, name), name)
+
+    def has_report(self, d: Path) -> bool:
+        return calsets.has_report(d)
+
+    def report_mtime(self, d: Path) -> float | None:
+        return calsets.report_mtime(d)
+
+    def run_mark(self, task: Task, d: Path) -> tuple[str, str] | None:
+        if task.name == 'calibration':  # Each calibration run has its own mark, in the card's run list
+            return None
+        qa = run_qa(d)
+        return None if qa == 'unreviewed' else (qa_label(d, qa), mark_color(qa))
+
+    def unavailable(self, item: Path, task: Task, values: dict) -> str:
+        return calsets.unavailable(item, task.name, values)
+
+    def warning(self, item: Path, task: Task, values: dict) -> str:
+        return calsets.cal_warning(item, values)
+
+    def pick_options(self, item: Path, task: Task) -> list[str]:
+        # Finished calibration runs, newest first, then those going or queued
+        options = list(dict.fromkeys(x.name for x in cal_runs(item) + cal_runs_coming(item)))
+        if task.name in DELAY_CAL:
+            options += [f'delay_fit/{x.name}' for x in delay_fit_runs(item)]
+        return options
+
+    def picked_dirs(self, item: Path, names: list[str]) -> list[Path]:
+        return calsets.cal_paths(item, names)
+
+    def make_job(self, item: Path, task: Task, argv: list[str], d: Path, picked: list[Path]) -> Job:
+        return calsets.report_job(item, task.name, argv, d, picked)
+
+    def form_error(self, item: Path, task: Task, argv: list[str], picked: list[Path]) -> str:
+        return calsets.form_error(item, task.name, argv, picked)
+
+    def batch_state(self, item: Path, task: Task, values: dict, names: list[str]) -> tuple[str, bool]:
+        return calsets.batch_state(item, task.name, values, names)
+
+    def label(self, d: Path) -> str:
+        return run_label(d)
+
+    def card_status(self, item: Path, task: Task, d: Path, status: str, color: str) -> tuple[str, str]:
+        if task.name != 'calibration':
+            return status, color
+        n = len(cal_runs(item))
+        return f'{n} run{"s" * (n != 1)}', 'positive' if n else 'grey-5'
+
+    def card_extra(self, item: Path, task: Task, c: dict, d: Path):
+        if task.name == 'calibration':
+            c['run_label'].set_text(f'Run: {d.name}')
+            c['summary'].set_enabled(bool(cal_runs(item)))
+
+    def report_notice(self, r: Run) -> str:
+        if r.live or not qa_choices(r.dir) or run_qa(r.dir) != 'stale':
+            return ''
+        mark = read_json(r.dir / 'qa.json')
+        return f'Marked {mark["status"]} on an earlier run ({ago(mark["updated"])}); not reviewed since the re-run.'
+
+    def report_toolbar(self, r: Run):
+        choices = () if r.live else qa_choices(r.dir)
+        if choices:
+            self.qa_menu(r.dir, choices)
+
+    def header_buttons(self):
+        ui.button('Calibration browser', icon='table_view', on_click=lambda: ui.navigate.to('sets/')).props(
+            'flat no-caps color=white'
+        ).tooltip('Browse, convert and update the calibration sets')
+
+    def queue_views(self) -> list[QueueView]:
+        return queue_views(self.show, lambda r: (STATE.update(show_tool=r), ui.navigate.to('sets/')))
+
+    def tick_extra(self):
+        if 'calibration' in self.cards and self.cal_list_state(self.item) != self.view.get('cal_list'):
+            self.cal_list.refresh()
+
+    def warm_reads(self, item, dirs, picked, folders, shown):
+        calsets.warm_index(item, dirs, picked, folders, shown)
+
+    # --- The Set tab ---
+
+    def item_panel(self, s: Path):
+        from mccs_data_qa.reports.report import station_key
+
+        mark = read_json(set_qa_path(s))
+        mark_row(
+            'Set QA', {c: QA_ICON[c] for c in SET_QA}, mark,
+            lambda status, note, by: save_set_qa(s, status, note, by), by_line(mark), on_saved=self.paint_folder,
+        )
+        # The folder list shows tags on hover
+        tag_select(set_tags(s.name), all_tags, lambda tags: (save_set_tags(s.name, tags), set_tags(s.name))[1],
+                   on_change=self.paint_folder)
+        meta = read_set(s)
+        ui.label(f'Calibration set {meta.get("set_id", "?")}').classes('eyebrow')
+        ui.label(s.name).classes('text-h6')
+        ui.label(str(s)).classes('text-xs text-grey-7 font-mono')
+        details = sorted(meta.get('set_details') or [], key=lambda d: station_key(str(d.get('Station ID', ''))))
+        if details:
+            keys = [k for k in details[0] if k not in ('Set ID', 'pb-id', 'n_files')]
+            keys.insert(keys.index('n_channel') + 1 if 'n_channel' in keys else len(keys), 'n_timestep')
+            n_time = n_integrations(s)
+            fmt = {
+                'Date (UTC)': lambda v: v[:10],
+                'UTC Start': lambda v: v[:19],
+                'Perth Local Time (AWST)': lambda v: v[11:16],
+            }
+            cols = [{'name': k, 'label': k, 'field': k, 'align': 'left'} for k in keys]
+            rows = [
+                {
+                    k: str(n_time or '') if k == 'n_timestep' else '' if d.get(k) is None else fmt.get(k, str)(str(d[k]))
+                    for k in keys
+                }
+                for d in details
+            ]
+            search_table(cols, rows)
+        files = sorted(meta.get('filelist') or [], key=lambda f: station_key(str(f.get('station_id', ''))))
+        if files:
+            ui.label('Files').classes('eyebrow mt-4')
+            keys = ['station_id', 'observation_id', 'status', 'file']
+            cols = [{'name': k, 'label': k, 'field': k, 'align': 'left'} for k in keys]
+            rows = [{k: str(f.get(k, '')) for k in keys} for f in files]
+            search_table(cols, rows)
+        # Checked again on click and after the confirmation, as runs start and finish meanwhile
+        root = STATE['root']
+        outside = '' if root.resolve() in s.resolve().parents else f'Only sets inside {root} can be deleted.'
+        with ui.row().classes('w-full justify-end gap-2 mt-4'):
+            b = ui.button('Delete reports', icon='delete_sweep', color='orange', on_click=lambda: self.ask_delete_reports(s))
+            b.props('unelevated no-caps').set_enabled(not outside and bool(report_paths(s)))
+            b.tooltip(outside or 'Delete the reports, keeping the data, conversion log and set QA mark')
+            b = ui.button('Delete set', icon='delete_forever', color='negative', on_click=lambda: self.ask_delete_set(s))
+            b.props('unelevated no-caps').set_enabled(not outside)
+            b.tooltip(outside or 'Delete the whole set folder: data, reports and QA marks')
+
+    def qa_menu(self, d: Path, choices: tuple):
+        """Button showing the run's QA mark, with a popup of station marks, in the Report tab."""
+
+        def save(st: str, status: str | None, note: str, by: str):
+            save_station_qa(d, st, status, note, by)
+            qa = run_qa(d)
+            btn.set_text(qa_label(d, qa))
+            btn.props(f'color={mark_color(qa)}')
+
+        qa = run_qa(d)
+        marks = station_marks(d)
+        with ui.button(qa_label(d, qa), icon='fact_check').props(
+            f'unelevated dense no-caps color={mark_color(qa)} text-color=primary'
+        ) as btn:
+            with ui.menu().classes('p-3 w-[40rem] max-w-full'):
+                ui.label('Station QA').classes('eyebrow mb-1')
+                for st in set_stations(set_of(d)):
+                    mark = marks.get(st, {})
+                    mark_row(
+                        st, {c: QA_ICON[c] for c in choices}, mark,
+                        lambda status, note, by, st=st: save(st, status, note, by), by_line(mark),
+                        on_saved=self.paint_folder,
+                    )
+
+    # --- The calibration card: a list of runs, each added from a dialog ---
+
+    def calibration_card(self, task: Task, c: dict):
+        s = self.item
+        with ui.dialog() as dlg, ui.card().classes('w-[34rem] max-w-full'):
+            ui.label('Add a calibration run').classes('text-h6')
+            c['run_label'] = ui.label().classes('text-xs font-mono')
+            opts = ui.column().classes('w-full gap-1')
+            c['reason'] = ui.label().classes('text-xs text-orange-9')
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Cancel', on_click=dlg.close).props('flat no-caps')
+                c['batch'] = ui.button(
+                    'Batch', icon='library_add', on_click=lambda: (dlg.close(), self.batch_dialog(task))[1]
+                ).props('flat no-caps').tooltip('Add this run to several sets')
+                c['run'] = ui.button(on_click=lambda: (dlg.close(), self.on_run(task))[1]).props('unelevated no-caps')
+        self.cal_list()
+        with ui.row().classes('w-full items-center gap-1'):
+            c['summary'] = (
+                ui.button(
+                    'Compare', icon='compare',
+                    on_click=lambda: self.show(self.run_for(report_dir(s, 'calibration')), self.t_report),
+                )
+                .props('flat dense no-caps')
+                .tooltip('Compare the calibration runs')
+            )
+            ui.space()
+            ui.button('Import', icon='download', on_click=lambda: self.import_dialog(s)).props(
+                'flat dense no-caps'
+            ).tooltip('Copy a calibration run from another set')
+            ui.button('Add cal', icon='add', on_click=lambda: (self.ensure_form(task, opts), dlg.open())).props(
+                'unelevated dense no-caps'
+            )
+
+    def cal_list_state(self, s: Path) -> tuple:
+        """Per calibration run: folder, status, colour, QA mark, QA chip text, and why it can't be deleted."""
+        out = []
+        for d in dict.fromkeys(cal_runs(s) + cal_runs_coming(s)):
+            _, status, color, busy = self.status_of(d)
+            qa = run_qa(d) if calsets.has_report(d) and not busy else 'unreviewed'
+            out.append((d, status, color, qa, qa_label(d, qa), cal_in_use(d)))
+        return tuple(out)
+
+    @ui.refreshable_method
+    def cal_list(self):
+        s = self.item
+        rows = self.cal_list_state(s) if s else ()
+        self.view['cal_list'] = rows
+        if not rows:
+            ui.label('No calibration runs yet: add one.').classes('text-xs text-grey-7')
+        for d, status, color, qa, label, in_use in rows:
+            with ui.row().classes('w-full items-center no-wrap gap-1'):
+                ui.label(d.name).classes('text-xs font-mono grow break-all')
+                ui.badge(status, color=color).props('rounded')
+                if qa != 'unreviewed':
+                    ui.badge(label).props(f'rounded color={mark_color(qa)} text-color=primary')
+                ui.button(icon='article', on_click=lambda d=d: self.show(self.run_for(d), self.t_report)).props(
+                    'flat dense size=sm'
+                ).tooltip('Report').set_enabled(calsets.has_report(d))
+                ui.button(icon='terminal', on_click=lambda d=d: self.show(self.run_for(d), self.t_log)).props(
+                    'flat dense size=sm'
+                ).tooltip('Log').set_enabled(status != 'not run' and not status.startswith('queued'))
+                ui.button(icon='delete', color='negative', on_click=lambda d=d: self.confirm_delete(d)).props(
+                    'flat dense size=sm'
+                ).tooltip(in_use or 'Delete this run and its delay fits').set_enabled(not in_use)
+
+    async def import_dialog(self, s: Path):
+        """Ask for a calibration run of another set, then copy it into this set."""
+        sets = await run.io_bound(importable_sets, s)
+        if not sets:
+            ui.notify(f'No other set in {s.parent} has calibration runs')
+            return
+        with ui.dialog() as dialog, ui.card().classes('w-[34rem] max-w-full'):
+            ui.label('Import a calibration run').classes('text-h6')
+            ui.label(f'Copies the run folder into {s.name}/reports/calibration/.').classes('text-xs text-grey-7')
+            src_set = ui.select({k: Path(k).name for k in sets}, label='From set', value=next(iter(sets)))
+            src_run = ui.select([], label='Calibration run')
+            name = ui.input('Name in this set')
+            for w in (src_set, src_run, name):
+                w.classes('w-full')
+
+            def on_pick():
+                name.set_value(f'{src_run.value}_from_{Path(src_set.value).name}' if src_run.value else '')
+
+            def on_set():
+                src_run.set_options(sets[src_set.value], value=sets[src_set.value][0])
+                # Same run name in the new set fires no change event, so refresh the name here too
+                on_pick()
+
+            src_set.on_value_change(on_set)
+            src_run.on_value_change(on_pick)
+            on_set()
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat no-caps')
+                ui.button(
+                    'Import',
+                    icon='download',
+                    on_click=lambda: dialog.submit(
+                        (report_dir(Path(src_set.value), 'calibration') / src_run.value, name.value.strip())
+                    ),
+                ).props('unelevated no-caps')
+        picked = await dialog
+        dialog.delete()
+        if not picked:
+            return
+        src, new = picked
+        dest = report_dir(s, 'calibration') / new
+        # One folder name, inside this set's calibration folder
+        if not new or Path(new).name != new or new.startswith('.'):
+            ui.notify(f'Not imported: {new!r} is not a folder name')
+        elif dest.exists():
+            ui.notify(f'Not imported: {run_label(dest)} already exists')
+        elif why := cal_in_use(src):
+            ui.notify(f'Not imported: {why}')
+        else:
+            await run.io_bound(import_cal_run, src, dest)
+            ui.notify(f'Imported {run_label(src)} as {run_label(dest)}')
+            self.paint_folder()
+
+    async def confirm_delete(self, d: Path):
+        """Ask, then delete a calibration run and its delay fits."""
+        s = set_of(d)
+        fits = report_dir(s, 'delay_fit') / d.name
+        if not await confirm(
+            f'Delete calibration run {d.name}?', 'Delete', 'delete', color='negative',
+            body=f'This deletes {d.relative_to(s)}/, with its cal files, report and QA mark.',
+            warn=f'It also deletes its delay fits in {fits.relative_to(s)}/.' if fits.is_dir() else '',
+        ):
+            return
+        if why := cal_in_use(d):
+            ui.notify(f'Not deleted: {why}')
+            return
+        await run.io_bound(delete_cal_run, d)
+        self.forget(lambda x: x in (d, fits))
+        ui.notify(f'Deleted {run_label(d)}')
+        self.paint_folder()
+
+    async def ask_delete_reports(self, s: Path):
+        """Ask, then delete a set's reports, keeping its data, conversion log and set QA mark."""
+        if why := deletable(s):
+            ui.notify(f'Not deleted: {why}', type='warning')
+            return
+        if not await confirm(
+            f'Delete the reports of {s.name}?', 'Delete reports', 'delete_sweep', color='orange',
+            body=f'This permanently deletes these from {s / "reports"}/:',
+            mono=', '.join(p.name for p in report_paths(s)),
+            warn='The data, conversion log and set QA mark are kept. This cannot be undone.',
+        ):
+            return
+        try:
+            gone = await run.io_bound(delete_reports, s)  # Checks deletable() again: a run may have started
+        except PermissionError as err:
+            ui.notify(f'Not deleted: {err}', type='warning')
+            return
+        self.forget(lambda d: s in d.parents)
+        ui.notify(f'Deleted {len(gone)} report folder{"s" * (len(gone) != 1)} of {s.name}')
+        self.refresh_all()
+
+    async def ask_delete_set(self, s: Path):
+        """Ask, with the set's name typed to confirm, then delete the whole set folder."""
+        if why := deletable(s):
+            ui.notify(f'Not deleted: {why}', type='warning')
+            return
+        if not await confirm(
+            f'Delete set {s.name}?', 'Delete set', 'delete_forever', color='negative',
+            body='This permanently deletes the whole folder:', mono=str(s), typed=s.name, warn_color='negative',
+            warn=f'Its UVX files, {SET_YAML}, every report and all QA marks go. This cannot be undone. '
+            'If its data is still on the server, it can be converted again from the Calibration browser.',
+        ):
+            return
+        try:
+            await run.io_bound(delete_set, s)  # Checks deletable() again: a run may have started
+        except PermissionError as err:
+            ui.notify(f'Not deleted: {err}', type='warning')
+            return
+        self.forget(lambda d: s in d.parents)
+        if STATE['set'] == s:
+            STATE['set'] = None
+        ui.notify(f'Deleted set {s.name}')
+        self.refresh_all()
+        self.pick_options_update()
+
+
+@ui.page('/')
+def index():
+    """The report page: folder browser in a drawer, report cards, and set info, log and report tabs."""
+    CalibrationPage().build()
+
+
+# --- Grid columns, shared with the Calibration browser (calibration_browser.py) -------------------------------
+
+
+def set_columns() -> list[dict]:
+    """AG Grid column definitions of the sets grid. Fields hold raw values; report_ui.js draws chips and buttons."""
+    num = {'filter': 'agNumberColumnFilter'}
+    return [
+        {
+            'field': 'action',
+            'headerName': '',
+            'pinned': 'left',
+            'width': 140,
+            'sortable': False,
+            'headerTooltip': 'Convert the set to UVX in the --root folder (options: Convert options)',
+            'filter': False,
+            ':cellRenderer': 'reportUI.action',
+        },
+        {'field': 'set_id', 'headerName': 'Set', 'width': 95, 'sort': 'desc', **num},
+        {
+            'field': 'date',
+            'headerName': 'Date (UTC)',
+            'width': 150,
+            'filter': 'agDateColumnFilter',
+            ':filterParams': 'reportUI.dateFilter()',
+            ':valueFormatter': 'reportUI.date',
+        },
+        {'field': 'qa', 'headerName': 'Set QA', 'width': 160, 'tooltipField': 'qa_tip', ':cellRenderer': 'reportUI.qa'},
+        {'field': 'tags', 'headerName': 'Tags', 'width': 200, ':cellRenderer': 'reportUI.tags',
+         'filter': 'agTextColumnFilter', ':filterValueGetter': 'reportUI.tagsText',
+         ':getQuickFilterText': 'reportUI.tagsText', ':tooltipValueGetter': 'reportUI.tagsText',
+         'headerTooltip': 'Tags of the set: click a set and edit them in the panel below'},
+        {'field': 'reports', 'headerName': 'Reports', 'width': 130, ':cellRenderer': 'reportUI.reports',
+         'headerTooltip': 'Reports run on the set; click to open the set in the report UI'},
+        {'field': 'status', 'headerName': 'Status', 'width': 105, ':cellRenderer': 'reportUI.status'},
+        {'field': 'on_disk', 'headerName': 'On disk', 'width': 105, ':cellRenderer': 'reportUI.onDisk', **num,
+         'headerTooltip': 'Observations still on the server (Update database > Update file availability)'},
+        {'field': 'lst', 'headerName': 'LST (h)', 'width': 105, ':valueFormatter': 'reportUI.lst', **num},
+        {'field': 'utc', 'headerName': 'UTC', 'width': 95, ':valueFormatter': 'reportUI.time'},
+        {'field': 'awst', 'headerName': 'AWST', 'width': 95, ':valueFormatter': 'reportUI.time'},
+        {'field': 'day', 'headerName': 'Day/Night', 'width': 115, ':cellRenderer': 'reportUI.day'},
+        {'field': 'n_obs', 'headerName': 'Obs', 'width': 85, **num},
+        {'field': 'stations', 'headerName': 'Stations', 'flex': 2, 'minWidth': 180, 'tooltipField': 'stations'},
+        {'field': 'n_failed', 'headerName': 'Failed', 'width': 95, **num},
+        {'field': 'failed_stations', 'headerName': 'Failed stations', 'flex': 1, 'minWidth': 140,
+         'tooltipField': 'failed_stations'},
+    ]
+
+
+def folder_columns() -> list[dict]:
+    """Columns of the folder table: the set folder, then the sets grid's QA, tags, reports, LST and Obs columns."""
+    # Sort only: no filters in this stripped-back table
+    cols = {c['field']: c | {'filter': False} for c in set_columns()}
+    return [
+        {'field': 'name', 'headerName': 'Set', 'flex': 1, 'minWidth': 190, 'sort': 'desc'},
+        cols['qa'],
+        cols['tags'],
+        cols['reports'],
+        cols['lst'],
+        {'field': 'day', 'headerName': '', 'width': 60, 'headerTooltip': 'Day or night (AWST)',
+         ':cellRenderer': 'reportUI.dayIcon'},
+        cols['n_obs'],
+    ]
+
+
+app.on_startup(preload_parsers)
+app.on_shutdown(stop_all)
+
+
+def main():
+    from mccs_data_qa.reports.ui import calibration_browser  # noqa: F401  Registers the sets/ page; it imports this module
+
+    cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.add_argument(
+        '--root', type=Path, default=DEFAULT_ROOT, help='Folder of calibration sets to start in, and convert sets to'
+    )
+    cli.add_argument('--port', type=int, default=8080)
+    cli.add_argument(
+        '--db', type=Path, default=Path('db'), help='Database folder: latest.csv and calibration_sets.xlsx'
+    )
+    cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder of the eb-* DAQ folders')
+    opts = cli.parse_known_args()[0]
+    STATE['dir'] = STATE['root'] = opts.root.expanduser().resolve()
+    STATE['db'], STATE['daq_dir'] = opts.db.expanduser().resolve(), opts.daq_dir.expanduser()
+    if hub := os.environ.get('JUPYTERHUB_SERVICE_PREFIX'):
+        print(f'In JupyterHub, open {hub}proxy/{opts.port}/ (needs jupyter-server-proxy)', flush=True)
+    # 127.0.0.1, as the default 0.0.0.0 would expose a no-login launcher of arbitrary report jobs
+    # The secret only signs the cookie that keeps each browser's reviewer initials; it is not a login
+    secret = os.environ.get('MCCS_REPORT_UI_SECRET', 'mccs-report-ui')
+    ui.run(host='127.0.0.1', port=opts.port, reload=False, show=False, title=TITLE, storage_secret=secret)
+
+
+if __name__ in {'__main__', '__mp_main__'}:
+    main()

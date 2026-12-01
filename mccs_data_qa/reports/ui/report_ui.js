@@ -1,0 +1,70 @@
+// report_ui.js: Cell renderers, formatters and filters of the calibration set grids, referenced from the
+// Python column definitions by name, e.g. ':cellRenderer': 'reportUI.qa'. Run in the page head by ui_kit.theme().
+// window.reportUIData, set just before this runs, holds {qaIcon: {mark: icon}, reports: {name: [icon, title]}}.
+// Colours are the CSS variables of ui_kit.css and report_ui.css: no colour values here.
+(() => {
+  const data = () => window.reportUIData || {qaIcon: {}, reports: {}};
+  const none = '<span class="ui-none">—</span>';
+  const icon = (name) => `<span class="material-icons">${name}</span>`;
+  const chip = (cls, text, ic = '', style = '') =>
+    `<span class="ui-chip ${cls}"${style ? ` style="${style}"` : ''}>${ic ? icon(ic) : ''}${text}</span>`;
+  const dayIcon = (v) => icon(v === 'Day' ? 'wb_sunny' : 'bedtime');
+  const tagsText = (p) => (p.data.tags || []).map((t) => '#' + t).join(' ');
+
+  window.reportUI = {
+    // Convert button, or the state of the set's conversion
+    action: (p) => {
+      const v = p.value || '';
+      if (v === 'running') return '<span class="ui-act busy"><span class="ui-spin"></span>Converting</span>';
+      if (v.startsWith('queued')) return `<span class="ui-act busy">Queued #${v.split(' ')[1]}</span>`;
+      if (v === 'missing') return '<span class="ui-act busy" title="No observations of this set are left on the server">Not on disk</span>';
+      const [label, cls] = {convert: ['Convert', 'primary'], reconvert: ['Re-convert', 'ghost'],
+                            failed: ['Retry', 'warn']}[v] || [v, 'ghost'];
+      return `<button class="ui-act ${cls}">${label}</button>`;
+    },
+    // Set QA mark, in its --color-qa-* colour
+    qa: (p) => {
+      if (!p.value) return none;
+      const bg = `background: var(--color-qa-${p.value.replace(/_/g, '-')}, var(--skao-grey-mark))`;
+      const ic = data().qaIcon[p.value] || 'help_outline';
+      return `<span class="ui-link">${chip('', p.value.replace('_', ' '), ic, bg)}</span>`;
+    },
+    status: (p) => chip(p.value === 'FAILED' ? 'bad' : 'good', p.value),
+    // Observations still on the server out of the set's total; unknown for workbooks built before the check
+    onDisk: (p) => {
+      if (p.value == null) return none;
+      const n = p.data.n_obs;
+      return chip(p.value === 0 ? 'bad' : p.value < n ? 'partial' : 'good', `${p.value}/${n}`);
+    },
+    day: (p) => p.value ? `<span class="ui-icons">${dayIcon(p.value)}${p.value}</span>` : '',
+    dayIcon: (p) => p.value ? `<span class="ui-icons" title="${p.value}">${dayIcon(p.value)}</span>` : '',
+    // Icons of the reports run on the set
+    reports: (p) => {
+      const info = data().reports, v = p.value || [];
+      return v.length ? '<span class="ui-icons ui-link">' + v.map((n) =>
+        `<span class="material-icons" title="${info[n][1]}">${info[n][0]}</span>`).join('') + '</span>' : '';
+    },
+    date: (p) => p.value ? p.value.slice(0, 10) : '',
+    time: (p) => p.value ? p.value.slice(11, 16) : '',
+    lst: (p) => p.value?.toFixed(1),
+    tags: (p) => (p.value || []).map((t) => chip('tag', '#' + t)).join(' '),
+    // '#a #b', so the search box and the column filter find '#dcp-night-comparison' as well as 'dcp-night'
+    tagsText,
+    // Date filter on ISO strings: compare their date part with the picked local midnight
+    dateFilter: () => ({
+      comparator: (f, v) => {
+        if (!v) return -1;
+        const d = new Date(v.slice(0, 10) + 'T00:00:00');
+        return d < f ? -1 : d > f ? 1 : 0;
+      },
+      buttons: ['clear'],
+      inRangeInclusive: true,
+    }),
+    setId: (p) => String(p.data.set_id),
+    folder: (p) => p.data.folder,
+    failedRow: {'sets-failed': (p) => p.data.status === 'FAILED'},
+    // Calibration sets by default; the 'Show single-station sweeps' switch sets single to show the one-station runs
+    single: false,
+    singleFilter: (n) => (n.data.n_obs === 1) === reportUI.single,
+  };
+})();

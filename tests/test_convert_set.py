@@ -4,8 +4,9 @@ import pandas as pd
 
 from mccs_data_qa.analyse import add_derived, write_calibration_report
 from mccs_data_qa.convert_set import build_parser, set_folder
-from mccs_data_qa.reports.argparse_form import form_fields
-from mccs_data_qa.reports.report_ui import CONVERT_SET_ARGS, SET_YAML, convert_argv, load_sets, set_columns
+from mccs_data_qa.reports.ui.argparse_form import build_argv, default_values, form_fields
+from mccs_data_qa.reports.ui.calsets import CONVERT_SET_ARGS, SET_YAML, load_sets
+from mccs_data_qa.reports.ui.report_ui import set_columns
 
 
 def _sweeps() -> pd.DataFrame:
@@ -36,7 +37,7 @@ def test_sets_page_reads_analyse_workbook(tmp_path):
     (tmp_path / 'set_2026-07-29_070').mkdir()
     (tmp_path / 'set_2026-07-29_070' / SET_YAML).write_text('set_id: 20260729070\n')
     row = load_sets(xlsx, tmp_path)[0][0]
-    from mccs_data_qa.reports.report_ui import set_row_state
+    from mccs_data_qa.reports.ui.calsets import set_row_state
 
     assert set_row_state(row, {'set_2026-07-29_070'})['action'] == 'reconvert'
     assert set_row_state(row, {'set_2026-07-29_070'})['qa'] == 'unreviewed'
@@ -44,11 +45,11 @@ def test_sets_page_reads_analyse_workbook(tmp_path):
 
 def test_convert_form_is_lossless_unless_switched():
     fields = [f for f in form_fields(build_parser()) if f.dest not in CONVERT_SET_ARGS]
-    assert {f.dest for f in fields} == {'n_expected', 'include_failed'}
-    values = {'n_expected': '321,385', 'include_failed': False, 'lossy': False, 'step': 0}
-    assert convert_argv(fields, values) == []  # A stray step never turns on lossy
-    assert convert_argv(fields, values | {'lossy': True}) == ['--lossy=0.5']
-    argv = convert_argv(fields, values | {'lossy': True, 'step': 0.25})
+    assert {f.dest for f in fields} == {'n_expected', 'include_failed', 'quantise'}
+    values = default_values(fields) | {'quantise_value': 0}
+    assert build_argv(fields, values) == []  # A stray step never turns on lossy
+    assert build_argv(fields, values | {'quantise': True}) == ['--quantise=0.5']  # The longest option string, as for every field
+    argv = build_argv(fields, values | {'quantise': True, 'quantise_value': 0.25})
     assert build_parser().parse_args(['1', *argv]).quantise == 0.25
 
 

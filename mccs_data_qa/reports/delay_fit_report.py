@@ -80,7 +80,7 @@ def pin_phase0(fit: dict, f: np.ndarray, min_coherence: float = DEFAULT_MIN_COHE
     z = np.exp(1j * np.nan_to_num(_model_phase(f, fit) + fit['resid'])).reshape(len(f), -1) * w
     tau0 = np.nan_to_num(fit['delay'].ravel())
     bw = max(f.max() - f.min(), np.median(np.diff(f)) if len(f) > 1 else 1.0)
-    # ponytail: search only the free fit's main lobe (±c/BW); a pinned optimum on a sidelobe is missed
+    # Search only the free fit's main lobe (±c/BW); a pinned optimum on a sidelobe is missed
     step = LIGHT_SPEED / (8 * f.max())
     offsets = np.arange(-LIGHT_SPEED / bw, LIGHT_SPEED / bw + step, step)
     for _ in range(4):  # Coarse pass, then 3 zooms

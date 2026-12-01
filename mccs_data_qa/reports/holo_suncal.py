@@ -71,7 +71,7 @@ def aperture_phase_range(holo_dict: dict, pct: float = 95) -> tuple[float, float
     shown = db >= db.max(axis=(0, 1)) - 20  # plot_aperture() masks phase below -20 dB
     if not shown.any():
         return (-180, 180)
-    # ponytail: the 95th percentile is a heuristic knob; raise pct if real phase errors are clipped
+    # The 95th percentile is a heuristic knob; raise pct if real phase errors are clipped
     p = np.percentile(np.abs(np.angle(img[shown], deg=True)), pct)
     s = next((r for r in PHASE_RANGES if r >= p), 180)
     return (-s, s)

@@ -196,7 +196,7 @@ def uvdist_stats(rho: np.ndarray, bl_len: np.ndarray, ant1: np.ndarray, ant2: np
         norm = rho / bin_med[b]
         cross = (norm[:, 1] + norm[:, 2]) / (norm[:, 0] + norm[:, 3])
     xx, yy, cr = (np.full(n_ant, np.nan) for _ in range(3))
-    # ponytail: loop over antennas, O(N_ant * N_bl); fine for 256 antennas
+    # Loop over antennas, O(N_ant * N_bl); fine for 256 antennas
     for a in range(n_ant):
         sel = (ant1 == a) | (ant2 == a)
         xx[a], yy[a], cr[a] = _nanmedian(norm[sel, 0]), _nanmedian(norm[sel, 3]), _nanmedian(cross[sel])
@@ -410,7 +410,7 @@ def check_uvdist(aa, ants, ant_flags, thr, plotdir):
     for p, ax in enumerate(axes.ravel()):
         ax.scatter(bl, rho[:, p], s=1, c='0.6', alpha=0.2, rasterized=True)
         ax.plot(mid, s['bin_median'][:, p], 'k-', lw=1.5, label='median')
-        # ponytail: the first 10 failed antennas are coloured; the rest are in the table
+        # The first 10 failed antennas are coloured; the rest are in the table
         for c, a in enumerate(np.flatnonzero(bad)[:10]):
             sel = (i == a) | (j == a)
             ax.scatter(bl[sel], rho[sel, p], s=3, color=colors[c], label=ants[a])
@@ -469,7 +469,7 @@ def check_bandpass(aa, ants, ant_flags, thr, lim, chan_flags, plotdir):
         ax.plot(f, db[:, ~ant_flags & ~failed], c='0.7', lw=0.5)
         badness = np.nan_to_num(np.abs(s['level'][:, p]) + s['ripple'][:, p], nan=np.inf)
         worst = sorted(np.flatnonzero(failed), key=lambda a: -badness[a])
-        for a in worst[:10]:  # ponytail: the 10 worst are coloured; the rest are in the table
+        for a in worst[:10]:  # The 10 worst are coloured; the rest are in the table
             ax.plot(f, db[:, a], lw=1, label=ants[a])
         ax.set(title=f'{pol} autocorrelations', xlabel='Frequency [MHz]', ylabel='Power [dB]')
         if failed.any():
@@ -740,7 +740,7 @@ def diagnose(
     errors = dict.fromkeys(CHECKS, '')
     chans = {}
 
-    # ponytail: stations run one at a time, holding one sweep in memory; run_in_parallel them if too slow
+    # Stations run one at a time, holding one sweep in memory; run_in_parallel them if too slow
     for fn in files:
         try:
             aa = ApertureArray(read_station(fn, ignore_static_flags))

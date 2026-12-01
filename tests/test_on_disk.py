@@ -1,7 +1,7 @@
 import pandas as pd
 
 from mccs_data_qa import analyse, cli
-from mccs_data_qa.reports import report_ui
+from mccs_data_qa.reports.ui import calsets
 
 
 def test_on_disk(tmp_path):
@@ -30,9 +30,9 @@ def test_on_disk(tmp_path):
     assert detail['on_disk'].tolist() == [True, False]
 
     row = {'folder': str(tmp_path / 'set')}
-    assert report_ui.set_row_state(row | {'on_disk': 0}, set())['action'] == 'missing'
-    assert report_ui.set_row_state(row | {'on_disk': 1}, set())['action'] == 'convert'
-    assert report_ui.set_row_state(row | {'on_disk': None}, set())['action'] == 'convert'
+    assert calsets.set_row_state(row | {'on_disk': 0}, set())['action'] == 'missing'
+    assert calsets.set_row_state(row | {'on_disk': 1}, set())['action'] == 'convert'
+    assert calsets.set_row_state(row | {'on_disk': None}, set())['action'] == 'convert'
 
 
 def test_spider_finds_new_pb_in_known_eb(tmp_path):

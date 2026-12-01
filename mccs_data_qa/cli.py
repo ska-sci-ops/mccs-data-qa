@@ -481,7 +481,7 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             df['on_disk'] = list(pool.map(os.path.isdir, obs_paths(df, datapath)))
     else:
-        # ponytail: new rows were just read off disk; old rows keep their last check until the next one
+        # New rows were just read off disk; old rows keep their last check until the next one
         df['on_disk'] = df['on_disk'].astype(object).fillna(True).astype(str).str.lower() == 'true'
     logger.info(f"{int(df['on_disk'].sum())} of {len(df)} rows on disk")
 

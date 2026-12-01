@@ -1,0 +1,77 @@
+/* ui_kit.css: SKAO brand styles of the report UI pages, loaded once per page by ui_kit.theme().
+   SKAO brand: Blueshift navy and Redshift magenta, in the shades of the SKAO slide template, with the Noto Sans
+   family (Light for headings, Regular for small text, Mono for technical text, Verdana fallback).
+   Every --color-<name> variable is also registered as a Quasar colour (color=<name> props, bg-/text-<name> classes);
+   it may refer to another variable with var(). */
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans:ital,wght@0,300;0,400;0,600;0,700;1,400&family=Noto+Sans+Mono&display=swap');
+
+:root {
+  --skao-navy: #0A1D45;
+  --skao-magenta: #AF0B62;
+  --skao-pink: #E20E7F;
+  --skao-plum: #761A63;
+  --skao-white: #FFFFFF;
+  --skao-grey-text: #5B6478;
+  --skao-grey-mark: #C1C6C8;
+  --skao-border: #C9CEDB;
+  --skao-line: #E3E6EE;
+  --skao-tint: #EEF0F6;
+  --skao-hover: #F3F4F8;
+  --skao-selected: #F7E6EF;
+  --skao-bg: #F6F7FA;
+  --skao-bad-bg: #FFE3E4;
+  --skao-bad-text: #9B1C22;
+  --skao-good-bg: #E3F5EA;
+  --skao-partial-bg: #FFF0D6;
+  --skao-tag-bg: #E8E3F0;
+  --skao-font: 'Noto Sans', Verdana, sans-serif;
+
+  /* Quasar brand colours */
+  --color-primary: var(--skao-navy);
+  --color-secondary: var(--skao-magenta);
+  --color-accent: var(--skao-pink);
+  --color-dark: var(--skao-navy);
+}
+
+/* --- Page --- */
+body, .q-field, .q-btn, .text-h6, .text-subtitle1, .text-caption { font-family: var(--skao-font); }
+.font-mono, .nicegui-log { font-family: 'Noto Sans Mono', monospace; }
+body { background: var(--skao-bg); color: var(--skao-navy); }
+.text-h6 { font-weight: 300; letter-spacing: 0; }
+.text-grey-7 { color: var(--skao-grey-text) !important; }
+.eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: .72rem; font-weight: 600;
+  color: var(--skao-magenta); }
+.q-header { background: linear-gradient(100deg, var(--skao-navy) 45%, var(--skao-plum) 80%, var(--skao-pink)); }
+.q-card--bordered, .q-tab-panels { border: 1px solid var(--skao-line); border-radius: 8px; }
+.skao-selected { background: var(--skao-tint); box-shadow: inset 3px 0 var(--skao-magenta); }
+.skao-logo svg { display: block; width: 100%; height: auto; }
+.q-table th { font-weight: 700; }
+.ui-indent { margin-left: 1.5rem; border-left: 3px solid var(--skao-border); }
+
+/* --- AG Grids, and the chips, icons and buttons their cell renderers draw --- */
+.ui-grid { --ag-font-family: var(--skao-font); --ag-font-size: 13px;
+  --ag-header-background-color: var(--skao-tint); --ag-header-text-color: var(--skao-navy);
+  --ag-accent-color: var(--skao-magenta); --ag-selected-row-background-color: var(--skao-selected);
+  --ag-row-hover-color: var(--skao-hover); --ag-border-radius: 8px; }
+.ui-act { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-radius: 13px;
+  font: 600 12px var(--skao-font); border: 1px solid transparent; cursor: pointer; line-height: 1; }
+.ui-act.primary { background: var(--skao-navy); color: var(--skao-white); }
+.ui-act.primary:hover { background: var(--skao-magenta); }
+.ui-act.ghost { background: transparent; color: var(--skao-navy); border-color: var(--skao-border); }
+.ui-act.ghost:hover { border-color: var(--skao-magenta); color: var(--skao-magenta); }
+.ui-act.warn { background: var(--skao-bad-bg); color: var(--skao-bad-text); }
+.ui-act.busy { background: var(--skao-tint); color: var(--skao-grey-text); cursor: default; }
+.ui-spin { width: 10px; height: 10px; border: 2px solid var(--skao-border); border-top-color: var(--skao-magenta);
+  border-radius: 50%; animation: ui-spin .8s linear infinite; }
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+.ui-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px;
+  font-size: 12px; line-height: 18px; color: var(--skao-navy); }
+.ui-chip.good { background: var(--skao-good-bg); }
+.ui-chip.partial { background: var(--skao-partial-bg); }
+.ui-chip.bad { background: var(--skao-bad-bg); }
+.ui-chip.tag { background: var(--skao-tag-bg); }
+.ui-none { color: var(--skao-grey-mark); }
+.ui-chip .material-icons, .ui-icons .material-icons { font-size: 15px; }
+.ui-icons { display: inline-flex; gap: 4px; color: var(--skao-grey-text); }
+.ui-link { cursor: pointer; }
+.ui-link:hover .ui-chip, .ui-link:hover.ui-icons { outline: 1px solid var(--skao-magenta); }

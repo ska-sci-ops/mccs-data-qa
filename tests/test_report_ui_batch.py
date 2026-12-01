@@ -1,4 +1,4 @@
-"""test_report_ui_batch: which sets a batch of one report can be queued on, in mccs_data_qa/reports/report_ui.py."""
+"""test_report_ui_batch: which sets a batch of one report can be queued on, in mccs_data_qa/reports/ui/calsets.py."""
 
 import pytest
 import yaml
@@ -8,11 +8,11 @@ import yaml
 def ui(monkeypatch):
     pytest.importorskip('nicegui')
     pytest.importorskip('mccs_data_qa.reports.report')
-    from mccs_data_qa.reports import report_ui
+    from mccs_data_qa.reports.ui import calsets
 
-    monkeypatch.setattr(report_ui, 'QUEUE', [])
-    monkeypatch.setattr(report_ui, 'RUNS', {})
-    return report_ui
+    monkeypatch.setattr(calsets.REPORTS, 'jobs', [])
+    monkeypatch.setattr(calsets.REPORTS, 'runs', {})
+    return calsets
 
 
 def make_set(ui, root, name, cal_runs=(), day='Day'):
@@ -51,8 +51,8 @@ def test_batch_state(ui, tmp_path):
     assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('', True)
 
     # A calibration run queued earlier in a batch counts; the run itself can't be queued twice
-    job = ui.Job(b, 'calibration', [], 0, ui.report_dir(b, 'calibration') / 'run1')
-    ui.QUEUE.append(job)
+    job = ui.report_job(b, 'calibration', [], ui.report_dir(b, 'calibration') / 'run1')
+    ui.REPORTS.jobs.append(job)
     assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('', False)
-    ui.QUEUE.append(ui.Job(a, 'delay_fit', [], 0, ui.run_dir(a, 'delay_fit')))
+    ui.REPORTS.jobs.append(ui.report_job(a, 'delay_fit', [], ui.run_dir(a, 'delay_fit')))
     assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('Already queued or running.', True)

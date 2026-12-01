@@ -77,7 +77,7 @@ def eep_missing(f_mhz, mccs_eep: str = 'regular', max_offset_mhz: float = 3.0) -
     """Bool (N_freq): channels with no EEP within max_offset_mhz in a compressed or gridded --mccs-eep file.
 
     The solver's load_eeps() raises for these, at its default 3 MHz limit, e.g. 247.5-277 MHz in ska_low_feko.h5.
-    ponytail: regular (npz) EEPs are taken to cover the band; check their frequencies too if they ever have gaps.
+    Regular (npz) EEPs are taken to cover the band; check their frequencies too if they ever have gaps.
     """
     f_mhz = np.atleast_1d(np.asarray(f_mhz, dtype=float))
     if not MCCS_EEPS.get(mccs_eep):
@@ -161,7 +161,7 @@ def to_sdp_vis(aa, eep_idx: np.ndarray):
         location=aa.earthloc,
         antpos_enu=enu,
         time=aa._ws('t'),  # The channel's own capture time in a sweep
-        int_time=1.0,  # ponytail: not used in calibration
+        int_time=1.0,  # Not used in calibration
         frequency_mhz=aa._ws('f').to_value('MHz'),
         station_name=aa.name,
         antenna_names=list(aa.ant_names.values[np.argsort(eep_idx)]),

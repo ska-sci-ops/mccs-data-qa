@@ -1,0 +1,17 @@
+/* report_ui.css: Calibration-set styles of the report UI, on top of ui_kit.css. */
+:root {
+  /* QA marks: Pantone 346 C, 374 C, 393 C, 178 C and 428 C, in order of severity (calsets.QA_SEVERITY).
+     Stale means the mark is for an earlier run. Each is a Quasar colour too, e.g. color=qa-mostly-healthy. */
+  --color-qa-pass: #71CC98;
+  --color-qa-healthy: #71CC98;
+  --color-qa-mostly-healthy: #C5E86C;
+  --color-qa-degraded: #F0EC74;
+  --color-qa-fail: #FF585D;
+  --color-qa-unreviewed: var(--skao-grey-mark);
+  --color-qa-stale: var(--skao-grey-mark);
+  --sets-failed-row: #FFF4F4;
+}
+
+/* Sets grid: rows of sets whose observations failed */
+.ui-grid .ag-row.sets-failed { background-color: var(--sets-failed-row); }
+.ui-grid .ag-row.sets-failed.ag-row-selected { background-color: var(--skao-selected); }

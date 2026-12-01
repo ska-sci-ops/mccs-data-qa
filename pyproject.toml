@@ -49,14 +49,15 @@ mccs-spider = "mccs_data_qa.cli:main"
 mccs-analyse = "mccs_data_qa.analyse:cli"
 mccs-convert-set = "mccs_data_qa.convert_set:main"
 mccs-convert-eb = "mccs_data_qa.convert_set:main_eb"
-mccs-report-ui = "mccs_data_qa.reports.report_ui:main"
+mccs-report-ui = "mccs_data_qa.reports.ui.report_ui:main"
 
 [[tool.uv.index]]
 name = "skao"
 url = "https://artefact.skao.int/repository/pypi-internal/simple"
 
 [tool.setuptools]
-packages = ["mccs_data_qa", "mccs_data_qa.reports"]
+packages = ["mccs_data_qa", "mccs_data_qa.reports", "mccs_data_qa.reports.ui"]
 
 [tool.setuptools.package-data]
-"mccs_data_qa.reports" = ["*.j2", "*.svg", "*.md", "*.css"]
+"mccs_data_qa.reports" = ["*.j2", "*.svg", "*.md"]
+"mccs_data_qa.reports.ui" = ["*.css", "*.js"]
