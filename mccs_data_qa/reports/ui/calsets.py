@@ -144,13 +144,14 @@ SET_FIELDS = {
     'Perth Local Time (AWST)': 'awst',
     'Day/Night (AWST)': 'day',
     'Observations': 'n_obs',
+    'Timesteps': 'n_timesteps',
     'Stations': 'stations',
     'Failed': 'n_failed',
     'Failed stations': 'failed_stations',
     'Status': 'status',
     'On disk': 'on_disk',
 }
-DETAIL_COLS = ('Station ID', 'Observation ID', 'UTC Start', 'n_files', 'Duration (s)', 'Status', 'error', 'on_disk')
+DETAIL_COLS = ('Station ID', 'Observation ID', 'UTC Start', 'n_timesteps', 'n_files', 'Duration (s)', 'Status', 'error', 'on_disk')
 
 
 # Set folder options of mccs-convert-set, filled in by the page

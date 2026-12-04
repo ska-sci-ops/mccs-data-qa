@@ -75,3 +75,7 @@ body { background: var(--skao-bg); color: var(--skao-navy); }
 .ui-icons { display: inline-flex; gap: 4px; color: var(--skao-grey-text); }
 .ui-link { cursor: pointer; }
 .ui-link:hover .ui-chip, .ui-link:hover.ui-icons { outline: 1px solid var(--skao-magenta); }
+
+/* Main splitter: fills the window under the 74px header and 16px page padding, each side scrolling on its own,
+   so a long task list does not scroll the report out of view */
+.ui-main { height: calc(100vh - 74px - 32px); }

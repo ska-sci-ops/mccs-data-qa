@@ -28,6 +28,10 @@ def test_on_disk(tmp_path):
     summary, detail = analyse.calibration_sets(analyse.add_derived(df))
     assert summary['On disk'].tolist() == [1]
     assert detail['on_disk'].tolist() == [True, False]
+    assert 'Timesteps' not in summary  # Older CSVs have no n_timesteps
+    summary, detail = analyse.calibration_sets(analyse.add_derived(df.assign(n_timesteps=[1, 2])))
+    assert summary['Timesteps'].tolist() == [2]
+    assert detail['n_timesteps'].tolist() == [1, 2]
 
     row = {'folder': str(tmp_path / 'set')}
     assert calsets.set_row_state(row | {'on_disk': 0}, set())['action'] == 'missing'

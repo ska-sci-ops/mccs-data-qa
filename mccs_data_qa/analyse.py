@@ -112,9 +112,11 @@ def calibration_sets(df: pd.DataFrame):
         sw['on_disk'] = sw['on_disk'].astype(str).str.lower() == 'true'
         # Observations of the set still on the server
         summary['On disk'] = summary['Set ID'].map(sw.groupby('Set ID')['on_disk'].sum())
+    if 'n_timesteps' in sw:  # Most timesteps of the set's observations; absent from older CSVs
+        summary['Timesteps'] = summary['Set ID'].map(pd.to_numeric(sw['n_timesteps'], errors='coerce').groupby(sw['Set ID']).max())
     cols = ['Set ID', 'Date (UTC)', 'LST (hr)', 'Station ID', 'Observation ID', 'pb-id', 'UTC Start',
             'Perth Local Time (AWST)', 'Day/Night (AWST)',
-            'n_channel', 'n_files', 'Duration (s)', 'Status', 'error', 'on_disk']
+            'n_channel', 'n_timesteps', 'n_files', 'Duration (s)', 'Status', 'error', 'on_disk']
     detail = sw[[c for c in cols if c in sw.columns]]
     return summary, detail
 

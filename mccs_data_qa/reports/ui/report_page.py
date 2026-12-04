@@ -275,7 +275,7 @@ class ReportPage:
             reviewer_chip()
         columns = self.table_columns()
         if columns:
-            with ui.dialog() as self.table_dialog, ui.card().style('width: min(900px, 95vw); max-width: none'):
+            with ui.dialog() as self.table_dialog, ui.card().style('width: min(1200px, 95vw); max-width: none'):
                 with ui.row().classes('w-full items-center no-wrap'):
                     self.table_title = ui.label().classes('text-subtitle1 grow')
                     search_input(self.search_placeholder).classes('w-72').on_value_change(
@@ -289,7 +289,7 @@ class ReportPage:
                 self.table.on('cellClicked', self.open_from_table)
         with ui.left_drawer(value=True, bordered=True).props('width=360') as drawer:
             self.folder()
-        with ui.splitter(value=34).classes('w-full') as self.splitter:
+        with ui.splitter(value=34).classes('w-full ui-main') as self.splitter:
             with self.splitter.before, ui.column().classes('w-full pr-4 gap-2') as self.tasks_col:
                 with ui.row().classes('w-full items-center no-wrap'):
                     ui.label('Reports').classes('eyebrow grow')

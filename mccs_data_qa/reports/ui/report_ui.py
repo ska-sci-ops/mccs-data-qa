@@ -639,6 +639,8 @@ def set_columns() -> list[dict]:
         {'field': 'awst', 'headerName': 'AWST', 'width': 95, ':valueFormatter': 'reportUI.time'},
         {'field': 'day', 'headerName': 'Day/Night', 'width': 115, ':cellRenderer': 'reportUI.day'},
         {'field': 'n_obs', 'headerName': 'Obs', 'width': 85, **num},
+        {'field': 'n_timesteps', 'headerName': 'Timesteps', 'width': 115, **num,
+         'headerTooltip': "Timesteps per observation (the most, if the set's observations differ)"},
         {'field': 'stations', 'headerName': 'Stations', 'flex': 2, 'minWidth': 180, 'tooltipField': 'stations'},
         {'field': 'n_failed', 'headerName': 'Failed', 'width': 95, **num},
         {'field': 'failed_stations', 'headerName': 'Failed stations', 'flex': 1, 'minWidth': 140,
