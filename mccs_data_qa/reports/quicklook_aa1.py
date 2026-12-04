@@ -294,7 +294,7 @@ def quicklook_aa1(
         dg_threshold (float): Stations with a final stefcal dG above this are excluded.
         sigma_thr (float): Antenna gain outlier threshold.
         sky_model (str): Diffuse sky model to calibrate against.
-        cal_model (str): 'sun+sky' (suncal when the Sun is up), 'sky' or 'sun'.
+        cal_model (str): 'sun+sky' (suncal when the Sun is up), 'sky', 'sun' or 'sun-ext'.
         leakage (str): 'solve' for full-Jones gains, 'none' for diagonal gains.
         beam (str): Element pattern, a key of `report.BEAMS`.
         suncal_kwargs (dict): Extra suncal() options, e.g. from `report.suncal_kwargs_from_args()`.

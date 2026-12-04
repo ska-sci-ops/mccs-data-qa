@@ -25,6 +25,7 @@ from mccs_data_qa.reports.mccs_cal import MCCS_CAL, eep_missing
 from mccs_data_qa.reports.report import (
     AA1_GRID,
     DEFAULT_SIGMA_THR,
+    SUN_ONLY_MODELS,
     args_table,
     base_parser,
     cal_variant,
@@ -93,7 +94,7 @@ def _calibrate_sweep(
         outdir (str): Output directory.
         sky_model (str): Diffuse sky model to calibrate against.
         sigma_thr (float): Antenna gain outlier threshold.
-        cal_model (str): 'sun+sky', 'sky', 'sun', or an MCCS solver model, see `mccs_cal.MCCS_CAL`.
+        cal_model (str): 'sun+sky', 'sky', 'sun', 'sun-ext', or an MCCS solver model, see `mccs_cal.MCCS_CAL`.
         leakage (str): 'solve' for full-Jones gains, 'none' for diagonal gains.
         beam (str): Element pattern, a key of `report.BEAMS`.
         suncal_kwargs (dict): Extra suncal() options.
@@ -113,7 +114,7 @@ def _calibrate_sweep(
         logger.info(f'{aa.name}: using existing {cal_path}')
         return cal_path
 
-    if cal_model in ('sun', 'mccs-sun', 'mccs-sunfast'):
+    if cal_model in SUN_ONLY_MODELS:
         # Raises if the Sun is down at either end of the sweep
         for i in (0, len(aa.f) - 1):
             with aa.select(f=i):
@@ -272,7 +273,7 @@ def run_stefcal(
         outdir (str): Parent folder of the run folders.
         sigma_thr (float): Antenna gain outlier threshold.
         sky_model (str): Diffuse sky model to calibrate against.
-        cal_model (str): 'sun+sky' (suncal when the Sun is up), 'sky', 'sun', or an MCCS model, see
+        cal_model (str): 'sun+sky' (suncal when the Sun is up), 'sky', 'sun', 'sun-ext', or an MCCS model, see
             `mccs_cal.MCCS_CAL`.
         leakage (str): 'solve' for full-Jones gains, 'none' for diagonal gains.
         beam (str): Element pattern, a key of `report.BEAMS`.

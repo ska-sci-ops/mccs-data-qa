@@ -83,14 +83,14 @@ HIDDEN_ARGS = {'run_stefcal': ('reuse_cal',)}  # Not in a script's form: a re-ru
 # Form fields shown only for these --cal-model values
 CAL_MODEL_ONLY = {
     'sky_model': ('sun+sky', 'sky'),
-    'sun_fwhm': ('sun+sky',),
+    'sun_fwhm': ('sun+sky', 'sun-ext'),
     'n_flux_iter': ('sun+sky',),
     'min_gsm_snr': ('sun+sky',),
     'min_sun_alt': ('sun+sky',),
     # The MCCS solver has its own antenna flagging, beam (EEPs) and sky model; only mccs-gsm has an NSIDE
-    'sigma_thr': ('sun+sky', 'sky', 'sun'),
-    'beam': ('sun+sky', 'sky', 'sun'),
-    'nside': ('sun+sky', 'sky', 'sun', 'mccs-gsm'),
+    'sigma_thr': ('sun+sky', 'sky', 'sun', 'sun-ext'),
+    'beam': ('sun+sky', 'sky', 'sun', 'sun-ext'),
+    'nside': ('sun+sky', 'sky', 'sun', 'sun-ext', 'mccs-gsm'),
     'mccs_eep': ('mccs-gsm', 'mccs-sun'),  # mccs-sunfast has no EEPs
 }
 
@@ -103,6 +103,7 @@ CHOICE_LABELS = {
     'cal_model': {
         'sun+sky': 'sun (extended) + sky',
         'sun': 'sun (point source)',
+        'sun-ext': 'sun (extended)',
         'mccs-gsm': 'MCCS GSM (GSM + point Sun, EEPs)',
         'mccs-sun': 'MCCS SUN (point Sun, EEPs)',
         'mccs-sunfast': 'MCCS SUN_FAST (point Sun, no EEPs)',
@@ -573,9 +574,9 @@ def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
     if name in DAY_ONLY and is_daytime(setdir) is False:
         return 'Night-time data: needs the Sun up.'
     if values and 'cal_model' in values:
-        from mccs_data_qa.reports.report import cal_args_problem
+        from mccs_data_qa.reports.report import SUN_ONLY_MODELS, cal_args_problem
 
-        if values['cal_model'] in ('sun', 'mccs-sun', 'mccs-sunfast') and is_daytime(setdir) is False:
+        if values['cal_model'] in SUN_ONLY_MODELS and is_daytime(setdir) is False:
             return 'Night-time data: a Sun-only cal needs the Sun up.'
         return cal_args_problem(
             values['cal_model'], values['leakage'], values['beam'], values.get('mccs_eep', 'regular')

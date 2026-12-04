@@ -169,7 +169,7 @@ def _eep_override(eep_index: np.ndarray | None = None, rot_offset: float = 0, me
     orig = gsm_sim.load_eep_for_sim
 
     def load(aa, nside, eep, sky_coord=None, pix=None):
-        idx = _sim_utils._eep_index(aa) if eep_index is None else eep_index
+        idx = _sim_utils._eep_index(aa, eep) if eep_index is None else eep_index
         jones = load_eep_jones(
             aa.f[aa.idx['f']].to('MHz').value,
             nside,
@@ -194,7 +194,7 @@ def _eep_override(eep_index: np.ndarray | None = None, rot_offset: float = 0, me
 
 def _controls(aa, eep_beam: str, D0, D1, sun, flags, sigma_thr, sky_model) -> dict:
     """In-sample and held-out baseline residuals of the EEP null controls at the selected channel."""
-    idx = _sim_utils._eep_index(aa)
+    idx = _sim_utils._eep_index(aa, BEAMS[eep_beam]['eep'])
     rng = np.random.default_rng(1)
     r = np.hypot(*aa.xyz_enu[:, :2].T)
     rings = np.digitize(r, np.quantile(r, np.linspace(0, 1, N_RINGS + 1)[1:-1]))

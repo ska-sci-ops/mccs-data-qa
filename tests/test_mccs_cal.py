@@ -20,7 +20,7 @@ def test_mccs_calibrate_channel_recovers_gains():
     # s8-5 at 167 MHz with the Sun at 69 deg, from a real day set
     aa = ApertureArray(station_id='s8-5', sim_f=[167.1875] * u.MHz, sim_t=Time(['2026-10-13T03:20:18']))
     aa.set_task_verbosity('silent')
-    eep = mccs_cal.eep_order(aa)
+    eep = mccs_cal.eep_order(aa, None)  # SUN_FAST has no EEPs
     a1, a2 = aa.uvx.data.coords['ant1'].values, aa.uvx.data.coords['ant2'].values
     data = aa.uvx.data.values
     data[...] = 1
@@ -98,3 +98,26 @@ def test_gridded_eeps(tmp_path, monkeypatch):
     assert mccs_cal.eep_kwargs('gridded-feko')['eep_filebase'] == 'ska_low_feko_grid'
     assert mccs_cal.mccs_cal_problem('mccs-sun', 'gridded-feko') == ''
     assert mccs_cal.eep_missing([101, 150, 199], 'gridded-feko').tolist() == [False, True, False]
+
+
+
+def test_eep_order_matches_antenna_names(tmp_path, monkeypatch):
+    # .h5 EEPs by their coords/antenna_name (here reversed); regular npz EEPs by NPZ_EEP_ORDER
+    import h5py
+    import pandas as pd
+
+    aa = ApertureArray(station_id='s8-5')
+    names = aa.uvx.antennas.attrs['identifier'].values.astype(str)
+    with h5py.File(tmp_path / 'ska_low_harp.h5', 'w') as h5:
+        h5['alm'] = np.zeros((1, 1, 1), 'int32')
+        h5['coords/antenna_name'] = names[::-1].astype('S')
+    monkeypatch.setenv('POSTX_EEP_DIR', str(tmp_path))
+    monkeypatch.setattr(mccs_cal, 'MCCS_EEPS', mccs_cal._mccs_eeps())
+    np.testing.assert_array_equal(mccs_cal.eep_order(aa, 'compressed-harp'), np.arange(aa.n_ant)[::-1])
+    np.testing.assert_array_equal(mccs_cal.eep_order(aa, None), np.arange(aa.n_ant))
+
+    npz = mccs_cal.eep_order(aa, 'regular')
+    assert sorted(npz) == list(range(aa.n_ant))
+    legacy = dict(pd.read_csv(mccs_cal.NPZ_EEP_ORDER, sep=' ').values)
+    assert npz[list(names).index('sb01-09')] == 201  # As the 0.6.0 eep_order.txt
+    assert legacy['sb02-02'] == 251 and legacy['sb10-07'] == 202  # 0.7.0's label fix

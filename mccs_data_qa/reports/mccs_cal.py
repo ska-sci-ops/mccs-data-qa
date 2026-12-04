@@ -18,8 +18,7 @@ import numpy as np
 import pandas as pd
 from ska_ost_low_uv.datamodel.cal import UVXAntennaCal, create_uvx_antenna_cal
 from ska_ost_low_uv.io.mccs_cal import POL4, QA_KEYS
-from ska_ost_low_uv.postx.aeps.eep_models import EEP_DIR_ENV
-from ska_ost_low_uv.utils import get_resource_path
+from ska_ost_low_uv.postx.aeps.eep_models import EEP_DIR_ENV, eep_antenna_index
 
 with warnings.catch_warnings():
     # ska_sdp_datamodels.visibility raises a FutureWarning from xarray
@@ -35,6 +34,9 @@ MCCS_CAL = {
 }
 # SFT solver settings, for every calibration type
 SFT_KWARGS = {'refant': 1, 'niter': 10000, 'jones_niter': 500, 'gain_threshold': 0.25, 'adjust_solar_model': True}
+# Regular (npz) EEP row of each antenna name, the same in every station: ska-ost-low-uv 0.6.0's eep_order.txt
+# (removed in 0.7.0), with 0.7.0's fix of the swapped sb02-02/sb10-07 tmdata labels (202 <-> 251)
+NPZ_EEP_ORDER = Path(__file__).with_name('npz_eep_order.txt')
 EEP_DEFAULTS = {'EEP_FILE_NAME': 'HARP_SKALA41_randvogel_1m_256_elem_50ohm_', 'EEP_SUFFIX': '.npz'}
 
 
@@ -107,23 +109,25 @@ def mccs_cal_problem(cal_model: str, mccs_eep: str = 'regular') -> str:
     return ''
 
 
-def eep_order(aa) -> np.ndarray:
-    """0-based EEP file row of each antenna, in correlator order.
+def eep_order(aa, mccs_eep: str | None = 'regular') -> np.ndarray:
+    """0-based EEP file row of each antenna, in correlator order, matched by antenna name.
 
-    From the UVX `eep_index`, else the station's `eep_order.txt` in the ska-ost-low-uv config.
+    compressed-* and gridded-* EEPs name their rows (coords/antenna_name). The regular (npz) EEPs don't: their
+    rows are in `NPZ_EEP_ORDER`. With no EEPs (None, as mccs-sunfast) the solver doesn't care, so antennas keep
+    correlator order.
 
     Raises:
-        ValueError: If neither is there, or the antenna names don't match.
+        ValueError: If an antenna isn't in the EEP file or `NPZ_EEP_ORDER`.
     """
-    if 'eep_index' in aa.uvx.antennas.attrs:
-        return np.asarray(aa.uvx.antennas.attrs['eep_index'].values)
-    fn = os.path.join(get_resource_path('config'), aa.name, 'eep_order.txt')
-    if not os.path.exists(fn):
-        raise ValueError(f'{aa.name}: no EEP order, neither eep_index in the UVX nor {fn}')
-    eep = pd.read_csv(fn, sep=' ')
-    if not np.array_equal(eep['name'].astype(str).values, aa.ant_names.values.astype(str)):
-        raise ValueError(f"{aa.name}: antenna names in {fn} don't match the UVX")
-    return eep['eep_index'].values
+    if mccs_eep is None:
+        return np.arange(aa.n_ant)
+    names = aa.uvx.antennas.attrs['identifier'].values.astype(str)
+    if MCCS_EEPS.get(mccs_eep):
+        return eep_antenna_index(MCCS_EEPS[mccs_eep], names)
+    rows = pd.read_csv(NPZ_EEP_ORDER, sep=' ', index_col='name')['eep_index']
+    if missing := sorted(set(names) - set(rows.index)):
+        raise ValueError(f'{aa.name}: antennas {missing[:5]} ({len(missing)} in all) are not in {NPZ_EEP_ORDER}')
+    return rows[names].values
 
 
 def to_sdp_vis(aa, eep_idx: np.ndarray):
@@ -195,7 +199,7 @@ def mccs_calibrate_channel(
         info (dict): The solver's calibration info (corrcoeff, residual_std, xy_phase, ...), see `QA_KEYS`, and
             rel_residual, the residual rms relative to the model rms; per polarisation where the solver's is.
     """
-    eep_idx = eep_order(aa)
+    eep_idx = eep_order(aa, None if MCCS_CAL[cal_model].get('ignore_eeps') else mccs_eep)
     flags = aa.antenna_flags if antenna_flags is None else aa.antenna_flags | np.asarray(antenna_flags)
     with warnings.catch_warnings():
         # As in the SFT: the Sun-only model raises RuntimeWarnings, and sdp datamodels FutureWarnings

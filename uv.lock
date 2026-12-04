@@ -6146,8 +6146,8 @@ dependencies = [
 
 [[package]]
 name = "ska-ost-low-uv"
-version = "0.6.0"
-source = { git = "https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git?rev=main#9856b1873d124b0af1accd611f2d8a5e59fe37bb" }
+version = "0.7.0"
+source = { git = "https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git?rev=main#882f0f6dc2e3386a4587e8da929f91baccfa7ece" }
 dependencies = [
     { name = "astropy", version = "8.0.1", source = { registry = "https://pypi.org/simple" } },
     { name = "cython" },
@@ -6189,9 +6189,9 @@ dependencies = [
     { name = "requests", version = "2.34.2", source = { registry = "https://pypi.org/simple" } },
     { name = "schema" },
 ]
-sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-schemas/1.43.1/ska_schemas-1.43.1.tar.gz", hash = "sha256:d46b2219ea7da780f35427575d52898b16c8d2c6423504207e74e8675b4a6513", size = 0, upload-time = "2026-11-02T13:18:32.614Z" }
+sdist = { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-schemas/1.43.1/ska_schemas-1.43.1.tar.gz", hash = "sha256:d46b2219ea7da780f35427575d52898b16c8d2c6423504207e74e8675b4a6513", size = 150124, upload-time = "2026-11-02T13:18:32.614Z" }
 wheels = [
-    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-schemas/1.43.1/ska_schemas-1.43.1-py3-none-any.whl", hash = "sha256:8e71643e36b6bdabe214ec3056c91ad91510b2b269b3fefec52053a1c385a7fb", size = 0, upload-time = "2026-11-02T13:18:32.427Z" },
+    { url = "https://artefact.skao.int/repository/pypi-internal/packages/ska-schemas/1.43.1/ska_schemas-1.43.1-py3-none-any.whl", hash = "sha256:8e71643e36b6bdabe214ec3056c91ad91510b2b269b3fefec52053a1c385a7fb", size = 229815, upload-time = "2026-11-02T13:18:32.427Z" },
 ]
 
 [[package]]

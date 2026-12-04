@@ -54,7 +54,8 @@ _SUNCAL_HELP = {
 }
 # The sky turns 0.25 deg in 60 s, small against the ~3 deg station beam
 CHANNEL_TIME_TOL_S = 60
-CAL_MODELS = ('sun+sky', 'sky', 'sun')
+CAL_MODELS = ('sun+sky', 'sky', 'sun', 'sun-ext')
+SUN_ONLY_MODELS = ('sun', 'sun-ext', 'mccs-sun', 'mccs-sunfast')  # Need the Sun up for the whole sweep
 LEAKAGE = ('solve', 'none')
 DEFAULT_SIGMA_THR = 5
 # Fixed 3x6 AA1 station layout, a row per cluster (s8, s9, s10): subplot (rows, cols, index) per station
@@ -137,7 +138,8 @@ def base_parser(
         choices=CAL_MODELS + (tuple(MCCS_CAL) if mccs else ()),
         default='sun+sky',
         help='sun+sky: the diffuse sky plus the Sun as an extended source when it is up (suncal); sky: the '
-        'diffuse sky only; sun: the Sun only, as a point source (no flux scale)'
+        'diffuse sky only; sun: the Sun only, as a point source (no flux scale); sun-ext: the Sun only, as a '
+        'Gaussian of --sun-fwhm (no flux scale)'
         + (
             '; mccs-gsm, mccs-sun, mccs-sunfast: the MCCS station calibration solver with the SFT GSM, SUN and '
             'SUN_FAST settings (--leakage solve: polarised solve; --beam and --sky-model not used; GSM and SUN '
@@ -332,7 +334,7 @@ def cal_variant(
         eep_part = f'_{mccs_eep}' if uses_eeps and mccs_eep != 'regular' else ''  # Regular keeps the old names
         nside_part = f'_nside{nside}' if cal_model == 'mccs-gsm' else ''
         return f'{cal_model}_{"leakage" if leakage == "solve" else "noleakage"}{eep_part}{nside_part}'
-    model = {'sun+sky': f'sun-{sky_model}', 'sky': sky_model, 'sun': 'sun'}[cal_model]
+    model = {'sun+sky': f'sun-{sky_model}', 'sky': sky_model, 'sun': 'sun', 'sun-ext': 'sun-ext'}[cal_model]
     return f'{model}_{"leakage" if leakage == "solve" else "noleakage"}_{beam}' + (
         f'_nside{nside}' if nside != 128 else ''
     )
@@ -346,7 +348,7 @@ def station_cal_model(aa, cal_model: str) -> str:
     """
     if aa.coords.get_alt_az(aa.coords.get_sun()).alt.deg > 0 or cal_model == 'mccs-gsm':
         return cal_model  # mccs-gsm drops the Sun itself when it is down
-    if cal_model in ('sun', 'mccs-sun', 'mccs-sunfast'):
+    if cal_model in SUN_ONLY_MODELS:
         raise ValueError(f'{aa.name}: the Sun is below the horizon, so it cannot be calibrated on the Sun only')
     return 'sky'
 
@@ -367,13 +369,13 @@ def calibrate_channel(
 
     Args:
         aa (ApertureArray): Station to calibrate, at its selected channel.
-        cal_model (str): 'sun+sky' (suncal), 'sky' or 'sun', see `station_cal_model()`.
+        cal_model (str): 'sun+sky' (suncal), 'sky', 'sun' or 'sun-ext', see `station_cal_model()`.
         leakage (str): 'solve' for full-Jones gains, 'none' for diagonal gains.
         beam (str): Element pattern, a key of `BEAMS`.
         sky_model (str): Diffuse sky model.
         sigma_thr (float): Antenna gain outlier threshold.
         antenna_flags (np.ndarray): Antenna flags.
-        suncal_kwargs (dict): suncal() options.
+        suncal_kwargs (dict): suncal() options; 'sun_fwhm' also sets the 'sun-ext' Gaussian.
         nside (int): Healpix NSIDE of the sky model.
         mccs_eep (str): EEPs of an MCCS model, a key of `mccs_cal.MCCS_EEPS`.
 
@@ -392,11 +394,14 @@ def calibrate_channel(
     else:
         if cal_model == 'sun':
             model = {'sky_model': {'Sun': RadioSource(aa.coords.get_sun(), mag=1.0)}}  # Point source
+        elif cal_model == 'sun-ext':
+            fwhm = suncal_kwargs.get('sun_fwhm', _SUNCAL_DEFAULTS['sun_fwhm'])
+            model = {'extended_model': {'Sun': RadioSource(aa.coords.get_sun(), mag=1.0, fwhm=fwhm)}}
         else:
             model = {'diffuse_model': sky_model}
         stefcal = simple_stefcal_4pol if leakage == 'solve' else simple_stefcal
         cal = stefcal(aa, diffuse_model_units='Jysr', **model, **common)
-        if cal_model == 'sun':
+        if cal_model in ('sun', 'sun-ext'):
             # The Sun model is 1 Jy, so the gains have no flux scale
             cal.provenance.pop('unit', None)
     if 'stefcal_4pol' in cal.provenance:
