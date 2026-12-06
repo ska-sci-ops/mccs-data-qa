@@ -6147,7 +6147,7 @@ dependencies = [
 [[package]]
 name = "ska-ost-low-uv"
 version = "0.7.0"
-source = { git = "https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git?rev=main#49dfe6a4234da18ae618f9be70f03611527ceac0" }
+source = { git = "https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git?rev=main#83473864eefd004e653a878ef262ea29279380fe" }
 dependencies = [
     { name = "astropy", version = "8.0.1", source = { registry = "https://pypi.org/simple" } },
     { name = "cython" },
