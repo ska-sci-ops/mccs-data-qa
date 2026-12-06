@@ -150,9 +150,8 @@ QUEUE_TIP = 'Running, queued and recently completed reports, conversions and dat
 
 
 def task_of(d: Path) -> str:
-    """Report name of a run folder: 'holo_suncal' for the Sun holography run, else its folder under reports/."""
-    s = set_of(d)
-    return 'holo_suncal' if d == calsets.run_dir(s, 'holo_suncal') else run_name(d).split('/')[0]
+    """Report name of a run folder: 'holo_suncal' for a Sun holography run, else its folder under reports/."""
+    return 'holo_suncal' if calsets.is_holo_run(d) else run_name(d).split('/')[0]
 
 
 async def preload_parsers():

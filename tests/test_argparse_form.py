@@ -629,3 +629,20 @@ def test_optional_value_option():
     assert build_argv([f], values | {'quantise': True}) == ['--lossy=0.5']
     assert p.parse_args(build_argv([f], {'quantise': True, 'quantise_value': 0.25})).quantise == 0.25
     assert p.parse_args(build_argv([f], {'quantise': True, 'quantise_value': None})).quantise == 0.5
+
+
+def test_holo_runs(tmp_path):
+    """EEP-corrected Sun holography runs count as holo_suncal runs, and stefcal runs don't."""
+    from mccs_data_qa.reports.ui import calsets
+    from mccs_data_qa.reports.ui.report_ui import task_of
+
+    holo = calsets.run_dir(tmp_path, 'holo_suncal', {'eep': 'eep-feko'})
+    stefcal = calsets.report_dir(tmp_path, 'calibration') / 'sun-ext_leakage_eep-feko'
+    for d in (holo, stefcal):
+        d.mkdir(parents=True)
+    assert holo.name == 'sun-holography_eep-feko'
+    assert [calsets.is_holo_run(d) for d in (holo, stefcal)] == [True, False]
+    assert [task_of(d) for d in (holo, stefcal)] == ['holo_suncal', 'calibration']
+    assert not calsets.report_ran(tmp_path, 'holo_suncal')
+    (holo / 'index.html').touch()
+    assert calsets.report_ran(tmp_path, 'holo_suncal')

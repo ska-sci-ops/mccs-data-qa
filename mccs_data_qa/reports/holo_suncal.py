@@ -126,8 +126,10 @@ def _holo_sweep(
         # The Sun's ICRS position barely moves during a sweep; each channel is phased at its own time
         aa.calibration.holography.set_cal_src(aa.coords.get_sun())
         logger.info(f'{aa.name}: JishnuCal on {len(aa.f)} channels')
+        # eep only when set: ska-ost-low-uv releases without jishnu_cal(eep=...) still run the default
+        eep_kw = {} if eep == 'none' else {'eep': BEAMS[eep]['eep']}
         cal = aa.calibration.holography.run_jishnucal(
-            channel_range='all', min_baseline_len=HOLO_MIN_BASELINE, eep=BEAMS[eep]['eep'] if eep != 'none' else None
+            channel_range='all', min_baseline_len=HOLO_MIN_BASELINE, **eep_kw
         )
         cal.flags.antenna.values[ant_flags] = True
         return cal

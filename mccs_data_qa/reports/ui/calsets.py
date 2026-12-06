@@ -346,6 +346,20 @@ def has_report(d: Path) -> bool:
     return (d / 'index.html').exists()
 
 
+def is_holo_run(d: Path) -> bool:
+    """Whether a run folder is a Sun holography run: HOLO_RUN, or one of its EEP-corrected variants."""
+    base = run_dir(set_of(d), 'holo_suncal')
+    return d.parent == base.parent and (d.name == base.name or d.name.startswith(f'{base.name}_'))
+
+
+def report_ran(setdir: Path, name: str) -> bool:
+    """Whether a set has a report page for a report; for holo_suncal, from any of its runs."""
+    if name == 'holo_suncal':
+        d = report_dir(setdir, name)
+        return d.is_dir() and any(is_holo_run(p) and has_report(p) for p in d.iterdir())
+    return has_report(run_dir(setdir, name))
+
+
 @disk_cache
 def report_mtime(d: Path) -> float | None:
     """Modification time of the run folder's report page, or None if there is none."""
@@ -873,7 +887,7 @@ def set_disk_state(d: Path) -> dict:
         st |= {
             'qa': mark.get('status') or 'unreviewed',
             'qa_tip': tip or 'Not reviewed yet: click to open the set and mark it',
-            'reports': [n for n in SCRIPTS if has_report(run_dir(d, n))],
+            'reports': [n for n in SCRIPTS if report_ran(d, n)],
         }
     return st
 
@@ -889,7 +903,7 @@ def folder_item(p: Path) -> tuple[str, tuple[str, ...]] | None:
     """(set QA mark, reports run) of a folder in the folder list, or None if it isn't a set."""
     if not (p / SET_YAML).exists():
         return None
-    return set_qa(p), tuple(n for n in SCRIPTS if has_report(run_dir(p, n)))
+    return set_qa(p), tuple(n for n in SCRIPTS if report_ran(p, n))
 
 
 def folder_set_row(p: Path) -> dict:
