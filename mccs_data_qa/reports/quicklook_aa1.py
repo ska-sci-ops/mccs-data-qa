@@ -61,6 +61,7 @@ def _load_and_calibrate(
     beam: str = 'aep-harp',
     suncal_kwargs: dict | None = None,
     ignore_static_flags: bool = False,
+    min_baseline: float = 0,
 ) -> tuple[dict, dict, dict, list[str], dict, dict]:
     """Read each UVX file, run flagging + stefcal at freq_idx, and flag bad stations by dG.
 
@@ -95,7 +96,9 @@ def _load_and_calibrate(
         try:
             flags = aa.calibration.flagging.run_flagging()
             model = station_cal_model(aa, cal_model)
-            cal, dg = calibrate_channel(aa, model, leakage, beam, sky_model, sigma_thr, flags, suncal_kwargs)
+            cal, dg = calibrate_channel(
+                aa, model, leakage, beam, sky_model, sigma_thr, flags, suncal_kwargs, min_baseline=min_baseline
+            )
             aa.set_cal(cal)
         except Exception as err:
             # One station's failure shouldn't lose the others' report
@@ -283,6 +286,7 @@ def quicklook_aa1(
     beam: str = 'aep-harp',
     suncal_kwargs: dict | None = None,
     ignore_static_flags: bool = False,
+    min_baseline: float = 0,
     cli_args: dict | None = None,
 ) -> Path:
     """Generate the AA1 quick-look report webpage (and combined healpix FITS) from a list of UVX files.
@@ -299,6 +303,7 @@ def quicklook_aa1(
         beam (str): Element pattern, a key of `report.BEAMS`.
         suncal_kwargs (dict): Extra suncal() options, e.g. from `report.suncal_kwargs_from_args()`.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX files.
+        min_baseline (float): StefCal baseline cut in m for sky, sun and sun-ext; 0 for none.
         cli_args (dict): Command-line arguments for the Settings tab (default: the arguments above).
 
     Returns:
@@ -318,6 +323,7 @@ def quicklook_aa1(
         beam,
         suncal_kwargs,
         ignore_static_flags,
+        min_baseline,
     )
 
     def fig(fn, caption):
@@ -482,6 +488,7 @@ def main():
         beam=args.beam,
         suncal_kwargs=suncal_kwargs_from_args(args),
         ignore_static_flags=args.ignore_static_flags,
+        min_baseline=args.min_baseline,
         cli_args=vars(args),
     )
     print(f'Wrote {index_fn}')

@@ -58,6 +58,9 @@ CAL_MODELS = ('sun+sky', 'sky', 'sun', 'sun-ext')
 SUN_ONLY_MODELS = ('sun', 'sun-ext', 'mccs-sun', 'mccs-sunfast')  # Need the Sun up for the whole sweep
 LEAKAGE = ('solve', 'none')
 DEFAULT_SIGMA_THR = 5
+# Default Sun-only StefCal baseline cut (m): sims of S8-1 at 150-300 MHz put the best cut at 10-18 m, and above
+# ~20 m the central antennas lose all their baselines
+SUN_MIN_BASELINE = 15.0
 # Fixed 3x6 AA1 station layout, a row per cluster (s8, s9, s10): subplot (rows, cols, index) per station
 AA1_GRID_ROWS, AA1_GRID_COLS = 3, 6
 AA1_GRID = {f's{c}-{i}': (3, 6, r * 6 + i) for r, c in enumerate((8, 9, 10)) for i in range(1, 7)}
@@ -161,6 +164,14 @@ def base_parser(
         default='aep-harp',
         help='Element pattern for the sky model and its EM model: aep: average, packaged; eep: per-antenna '
         f'embedded, from ${EEP_DIR_ENV} ({os.environ.get(EEP_DIR_ENV, "unset")})',
+    )
+    cal.add_argument(
+        '--min-baseline',
+        type=float,
+        default=None,
+        help='Leave out baselines shorter than this (m) from StefCal, where the unmodelled diffuse sky '
+        f'dominates a Sun-only model. 0 uses every baseline. Default: {SUN_MIN_BASELINE:g} for sun and '
+        'sun-ext, 0 for sky. Not for sun+sky or the MCCS models',
     )
     if mccs:
         cal.add_argument(
@@ -300,8 +311,12 @@ def parse_flag_freqs(parser: argparse.ArgumentParser, s: str) -> list:
         parser.error(f'Cannot parse --flag-freqs {s!r}, expected increasing ranges, e.g. 87.5-108,137-138')
 
 
-def cal_args_problem(cal_model: str, leakage: str, beam: str, mccs_eep: str = 'regular') -> str:
+def cal_args_problem(
+    cal_model: str, leakage: str, beam: str, mccs_eep: str = 'regular', min_baseline: float = 0
+) -> str:
     """Why a combination of calibration options can't be run, or '' if it can."""
+    if min_baseline and (cal_model == 'sun+sky' or cal_model in MCCS_CAL):
+        return f'--min-baseline is for the StefCal models sky, sun and sun-ext, not {cal_model}.'
     if cal_model in MCCS_CAL:
         return mccs_cal_problem(cal_model, mccs_eep)
     if cal_model == 'sun+sky' and leakage == 'none':
@@ -314,20 +329,43 @@ def cal_args_problem(cal_model: str, leakage: str, beam: str, mccs_eep: str = 'r
     return ''
 
 
+def resolve_min_baseline(cal_model: str, min_baseline: float | str | None = None) -> float:
+    """StefCal baseline cut in m: `min_baseline`, or if unset, `SUN_MIN_BASELINE` for sun and sun-ext, else 0."""
+    if min_baseline in (None, ''):
+        return SUN_MIN_BASELINE if cal_model in ('sun', 'sun-ext') else 0.0
+    return float(min_baseline)
+
+
 def check_cal_args(parser: argparse.ArgumentParser, args: argparse.Namespace):
-    """Exit with a parser error if the calibration options can't be run together."""
-    if problem := cal_args_problem(args.cal_model, args.leakage, args.beam, getattr(args, 'mccs_eep', 'regular')):
+    """Fill in the default --min-baseline, then exit with a parser error if the calibration options can't be
+    run together."""
+    if hasattr(args, 'min_baseline'):
+        args.min_baseline = resolve_min_baseline(args.cal_model, args.min_baseline)
+    problem = cal_args_problem(
+        args.cal_model,
+        args.leakage,
+        args.beam,
+        getattr(args, 'mccs_eep', 'regular'),
+        getattr(args, 'min_baseline', 0),
+    )
+    if problem:
         parser.error(problem)
 
 
 def cal_variant(
-    cal_model: str, leakage: str, beam: str, sky_model: str = 'gsm16', nside: int = 128, mccs_eep: str = 'regular'
+    cal_model: str,
+    leakage: str,
+    beam: str,
+    sky_model: str = 'gsm16',
+    nside: int = 128,
+    mccs_eep: str = 'regular',
+    min_baseline: float = 0,
 ) -> str:
     """Folder name of a stefcal run with these options, e.g. 'sun-gsm16_leakage_aep-harp'.
 
-    A non-default NSIDE is appended, e.g. '_nside64'. An MCCS run has no beam or sky model, and only
-    mccs-gsm uses the NSIDE, e.g. 'mccs-gsm_noleakage_nside64'. Non-regular EEPs of an MCCS run with EEPs are
-    appended, e.g. 'mccs-gsm_noleakage_compressed-harp_nside64'.
+    A non-default NSIDE is appended, e.g. '_nside64', then a baseline cut, e.g. '_mb15'. An MCCS run has no
+    beam or sky model, and only mccs-gsm uses the NSIDE, e.g. 'mccs-gsm_noleakage_nside64'. Non-regular EEPs
+    of an MCCS run with EEPs are appended, e.g. 'mccs-gsm_noleakage_compressed-harp_nside64'.
     """
     if cal_model in MCCS_CAL:
         uses_eeps = not MCCS_CAL[cal_model].get('ignore_eeps')
@@ -335,8 +373,10 @@ def cal_variant(
         nside_part = f'_nside{nside}' if cal_model == 'mccs-gsm' else ''
         return f'{cal_model}_{"leakage" if leakage == "solve" else "noleakage"}{eep_part}{nside_part}'
     model = {'sun+sky': f'sun-{sky_model}', 'sky': sky_model, 'sun': 'sun', 'sun-ext': 'sun-ext'}[cal_model]
-    return f'{model}_{"leakage" if leakage == "solve" else "noleakage"}_{beam}' + (
-        f'_nside{nside}' if nside != 128 else ''
+    return (
+        f'{model}_{"leakage" if leakage == "solve" else "noleakage"}_{beam}'
+        + (f'_nside{nside}' if nside != 128 else '')
+        + (f'_mb{min_baseline:g}' if min_baseline else '')
     )
 
 
@@ -364,6 +404,7 @@ def calibrate_channel(
     suncal_kwargs: dict | None = None,
     nside: int = 128,
     mccs_eep: str = 'regular',
+    min_baseline: float = 0,
 ):
     """Calibrate the selected channel of a station.
 
@@ -378,6 +419,7 @@ def calibrate_channel(
         suncal_kwargs (dict): suncal() options; 'sun_fwhm' also sets the 'sun-ext' Gaussian.
         nside (int): Healpix NSIDE of the sky model.
         mccs_eep (str): EEPs of an MCCS model, a key of `mccs_cal.MCCS_EEPS`.
+        min_baseline (float): StefCal baseline cut in m for sky, sun and sun-ext; 0 for none.
 
     Returns:
         cal (UVXAntennaCal): The calibration.
@@ -400,7 +442,7 @@ def calibrate_channel(
         else:
             model = {'diffuse_model': sky_model}
         stefcal = simple_stefcal_4pol if leakage == 'solve' else simple_stefcal
-        cal = stefcal(aa, diffuse_model_units='Jysr', **model, **common)
+        cal = stefcal(aa, diffuse_model_units='Jysr', min_baseline=min_baseline or None, **model, **common)
         if cal_model in ('sun', 'sun-ext'):
             # The Sun model is 1 Jy, so the gains have no flux scale
             cal.provenance.pop('unit', None)
