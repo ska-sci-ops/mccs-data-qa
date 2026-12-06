@@ -307,10 +307,10 @@ def run_dir(setdir: Path, name: str, values: dict | None = None) -> Path:
     A stefcal run is named from its form values; without them, this is the calibration folder.
     """
     # Imported with the scripts, after startup
-    from mccs_data_qa.reports.report import HOLO_RUN, cal_variant, resolve_min_baseline
+    from mccs_data_qa.reports.report import cal_variant, holo_run, resolve_min_baseline
 
     if name == 'holo_suncal':
-        return report_dir(setdir, name) / HOLO_RUN
+        return report_dir(setdir, name) / holo_run((values or {}).get('eep'))
     if name == 'calibration' and values:
         run = cal_variant(
             values['cal_model'],

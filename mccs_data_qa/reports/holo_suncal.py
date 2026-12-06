@@ -6,6 +6,8 @@ Sun as the calibrator. This is a calibration run like those of run_stefcal.py: `
 then fitted to the gain phases (see delay_fit_report.py), written to the run's `delay/` folder, and the
 report adds aperture illumination images and far-field beam cuts at --freq-idx, before calibration,
 with the holography cal, and with the delay-model cal, grouped by station cluster (S8, S9, S10).
+With --eep, each antenna's embedded element response toward the Sun is divided out of the gains, and the run
+goes in `<outdir>/sun-holography_<eep>/`.
 
 Usage:
     python -m mccs_data_qa.reports.holo_suncal --datadir DIR --eb 'eb-t0001-20260505-0000*' --outdir calibration
@@ -27,11 +29,12 @@ from mccs_data_qa.reports.delay_fit_report import (
 from loguru import logger
 from mccs_data_qa.reports.report import (
     AA1_GRID,
-    HOLO_RUN,
+    BEAMS,
     calibrate_sweep,
     cluster_tabs,
     find_station_files,
     guarded,
+    holo_run,
     input_parser,
     parse_flag_freqs,
     read_station,
@@ -45,6 +48,9 @@ from ska_ost_low_uv.postx import ApertureArray
 DEFAULT_FREQ_IDX = 192
 MIN_SUN_ALT = 20  # deg; below this the Sun no longer dominates the diffuse sky in every channel
 PHASE_RANGES = (5, 10, 15, 30, 45, 90, 180)  # deg; aperture phase colour scales to choose from
+# m; JishnuCal baseline cut against the diffuse sky. Longer cuts bias the gain amplitudes, as central antennas
+# lose more partners in the reference beam than edge ones (~20% rms at 15 m on S8-1)
+HOLO_MIN_BASELINE = 6
 
 
 def aperture_phase_range(holo_dict: dict, pct: float = 95) -> tuple[float, float]:
@@ -78,9 +84,15 @@ def aperture_phase_range(holo_dict: dict, pct: float = 95) -> tuple[float, float
 
 
 def _holo_sweep(
-    fn: str, outdir: str, reuse: bool = False, ignore_static_flags: bool = False, flag_freqs: list | None = None
+    fn: str,
+    outdir: str,
+    reuse: bool = False,
+    ignore_static_flags: bool = False,
+    flag_freqs: list | None = None,
+    eep: str = 'none',
 ) -> str:
-    """Run JishnuCal on every channel of one station sweep and write `{outdir}/{station}.cal`.
+    """Run JishnuCal, without baselines under HOLO_MIN_BASELINE, on every channel of a station sweep; write
+    `{outdir}/{station}.cal`.
 
     Antennas flagged by `flag_antennas_multichannel()` are flagged in the cal. Channels with a bad
     timestamp, in `flag_freqs`, or with RFI in the autocorrelation or gain spectra are flagged.
@@ -91,6 +103,7 @@ def _holo_sweep(
         reuse (bool): Keep an existing cal file instead of recalibrating.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX file.
         flag_freqs (list): (start, stop) Quantity frequency ranges to flag, e.g. known RFI bands.
+        eep (str): EEPs to divide out of the gains, a key of `BEAMS` such as 'eep-feko', or 'none'.
 
     Returns:
         cal_path (str): The cal file.
@@ -113,7 +126,9 @@ def _holo_sweep(
         # The Sun's ICRS position barely moves during a sweep; each channel is phased at its own time
         aa.calibration.holography.set_cal_src(aa.coords.get_sun())
         logger.info(f'{aa.name}: JishnuCal on {len(aa.f)} channels')
-        cal = aa.calibration.holography.run_jishnucal(channel_range='all')
+        cal = aa.calibration.holography.run_jishnucal(
+            channel_range='all', min_baseline_len=HOLO_MIN_BASELINE, eep=BEAMS[eep]['eep'] if eep != 'none' else None
+        )
         cal.flags.antenna.values[ant_flags] = True
         return cal
 
@@ -185,9 +200,10 @@ def holo_suncal(
     min_coherence: float = 0.5,
     sigma_thr: float = 5,
     zero_phase0: bool = False,
+    eep: str = 'none',
     cli_args: dict | None = None,
 ) -> Path:
-    """Holography cal of each station sweep, delay fits, and the report webpage, in `outdir/sun-holography/`.
+    """Holography cal of each station sweep, delay fits, and the report webpage, in `outdir/<holo_run(eep)>/`.
 
     Then `outdir/index.html` is rewritten to compare every calibration run in `outdir`.
 
@@ -203,18 +219,19 @@ def holo_suncal(
         min_coherence (float): Flag antennas with delay fit coherence below this.
         sigma_thr (float): Delay fit antenna and channel outlier threshold.
         zero_phase0 (bool): Pin the delay fit phase offsets to 0 at 0 Hz.
+        eep (str): EEPs to divide out of the gains, a key of `BEAMS` such as 'eep-feko', or 'none'.
         cli_args (dict): Command-line arguments for the Settings tab. (default: None)
 
     Returns:
         index_fn (Path): The run's index.html.
     """
-    rundir = Path(outdir) / HOLO_RUN
+    rundir = Path(outdir) / holo_run(eep)
     plotdir = rundir / 'plots'
     plotdir.mkdir(parents=True, exist_ok=True)
     # Kept out of the run folder, whose *.cal files are read as the station cals
     (rundir / 'delay').mkdir(exist_ok=True)
 
-    tasks = [task(_holo_sweep)(fn, str(rundir), reuse_cal, ignore_static_flags, flag_freqs) for fn in files]
+    tasks = [task(_holo_sweep)(fn, str(rundir), reuse_cal, ignore_static_flags, flag_freqs, eep) for fn in files]
     cal_paths = run_in_parallel(tasks, n_workers=n_jobs, verbose=True)
     results = run_delay_fits(cal_paths, rundir / 'delay', flag_freqs, ref_ant, min_coherence, sigma_thr, zero_phase0)
 
@@ -258,6 +275,13 @@ def build_parser() -> argparse.ArgumentParser:
         help='Keep existing {station}.cal files in the run folder instead of recalibrating',
     )
     io.add_argument('--freq-idx', type=int, default=DEFAULT_FREQ_IDX, help='Channel index for the aperture images')
+    p.add_argument(
+        '--eep',
+        choices=['none', *(b for b in BEAMS if b.startswith('eep-'))],
+        default='none',
+        help='Divide each antenna\'s embedded element response toward the Sun out of the gains, with these EEPs '
+        'from $POSTX_EEP_DIR. Channels with no EEP within 2 MHz are flagged',
+    )
     add_fit_args(p)
     return p
 
@@ -281,6 +305,7 @@ def main():
         min_coherence=args.min_coherence,
         sigma_thr=args.sigma_thr,
         zero_phase0=args.zero_phase0,
+        eep=args.eep,
         cli_args=vars(args),
     )
     print(f'Wrote {index_fn}')

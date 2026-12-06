@@ -311,6 +311,11 @@ def parse_flag_freqs(parser: argparse.ArgumentParser, s: str) -> list:
         parser.error(f'Cannot parse --flag-freqs {s!r}, expected increasing ranges, e.g. 87.5-108,137-138')
 
 
+def holo_run(eep: str | None = 'none') -> str:
+    """Folder name of a Sun holography run: HOLO_RUN, plus its EEP correction, e.g. 'sun-holography_eep-feko'."""
+    return HOLO_RUN if eep in (None, '', 'none') else f'{HOLO_RUN}_{eep}'
+
+
 def cal_args_problem(
     cal_model: str, leakage: str, beam: str, mccs_eep: str = 'regular', min_baseline: float = 0
 ) -> str:
