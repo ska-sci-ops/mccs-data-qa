@@ -12,6 +12,8 @@ below; the template lays out the page:
 Make one instance per page load: `@ui.page('/') def index(): MyPage().build()`.
 """
 
+import itertools
+import re
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -39,6 +41,39 @@ from mccs_data_qa.reports.ui.ui_kit import (
     theme,
     url,
 )
+
+
+DATE = re.compile(r'(\d{4})-(\d{2})-(\d{2})')
+GROUP_MIN = 5  # Folders a year, month or day needs to get its own section in the folder list
+
+
+def date_key(name: str, level: int) -> str | None:
+    """Name up to the year (level 0), month (1) or day (2) of its first date, e.g. 'set_2025-04'; None if undated."""
+    m = DATE.search(name)
+    return m and name[: m.start()] + '-'.join(m.groups()[: level + 1])
+
+
+def date_groups(paths: list[Path], level: int = 0) -> list:
+    """Nest sorted folders into (label, count, children) sections by year, then month, then day of their name.
+
+    Only a group of GROUP_MIN or more folders becomes a section; smaller ones, and undated folders, stay in place.
+    A section holding just one section is replaced by it, so a year all in one month shows only the month.
+    """
+    out = []
+    for key, group in itertools.groupby(paths, lambda p: date_key(p.name, level)):
+        group = list(group)
+        if key is None or len(group) < GROUP_MIN:
+            out += group
+            continue
+        inner = date_groups(group, level + 1) if level < 2 else group
+        out += inner if len(inner) == 1 and isinstance(inner[0], tuple) else [(key, len(group), inner)]
+    return out
+
+
+def flatten(groups: list):
+    """The folders of date_groups() output, in order."""
+    for g in groups:
+        yield from flatten(g[2]) if isinstance(g, tuple) else [g]
 
 
 @dataclass(frozen=True)
@@ -129,6 +164,8 @@ class ReportPage:
         self.formed = set()  # Cards whose options form is built (on first showing it)
         self.folder_items = {}  # Folder in the folder list: {'item', 'text'}; an item also has its widgets and state
         self.folder_ui = {}  # The folder list's search box ('query') and 'No folders match' label ('none')
+        self.folder_groups = {}  # Date section label: {'exp': its expansion, 'paths': every folder under it}
+        state.setdefault('open', set())  # Labels of the date sections the user opened, kept across page loads
 
     # --- Hooks: items ------------------------------------------------------------------------------------------
 
@@ -406,6 +443,7 @@ class ReportPage:
         d = self.state['dir']
         self.folder_items.clear()
         self.folder_ui.clear()
+        self.folder_groups.clear()
         with ui.row().classes('w-full items-center no-wrap'):
             ui.button(icon='arrow_upward', on_click=lambda: self.browse(d.parent)).props('flat dense').tooltip('Up')
             ui.input('Folder', value=str(d)).classes('grow').on(
@@ -424,25 +462,49 @@ class ReportPage:
         # Built bare, then filled by paint_folder(), which also updates it in place on state changes.
         # Native title tooltips: hundreds of ui.tooltip components make the drawer slow to draw.
         with ui.list().props('dense separator').classes('w-full'):
-            for p in subdirs:
-                is_item = self.item_state(p) is not None
-                with ui.item(on_click=lambda p=p: self.browse(p)).classes(
-                    'skao-selected' if p == self.item else ''
-                ) as item:
-                    w = self.folder_items[p] = {'item': item, 'text': p.name}
-                    # Quasar's 56px avatar column leaves too little room for the name beside the task icons
-                    with ui.item_section().props('avatar').style('min-width: 36px'):
-                        icon = ui.icon(self.item_icon if is_item else 'folder', color='grey')
-                    with ui.item_section():
-                        # Truncate rather than run under the task icons
-                        label = ui.label(p.name).classes('ellipsis')
-                    if is_item:
-                        with ui.item_section().props('side') as side, ui.row().classes('gap-1 no-wrap') as icons:
-                            pass
-                        w |= {'icon': icon, 'label': label, 'side': side, 'reports': icons, 'state': None}
+            self.folder_rows(date_groups(subdirs))
         self.folder_ui['none'] = ui.label('No folders match').classes('text-xs text-grey-7 q-pa-sm')
         self.folder_ui['query'].on_value_change(self.folder_search)
         self.paint_folder()
+
+    def folder_rows(self, rows: list):
+        """Folder list rows, from date_groups(): an item per folder and an expansion per date section."""
+        for p in rows:
+            if isinstance(p, tuple):
+                label, n, children = p
+                paths = list(flatten(children))
+                if self.item in paths:  # The selected item's sections open, as if the user had opened them
+                    self.state['open'].add(label)
+                exp = (
+                    ui.expansion(f'{label} ({n})', icon='event', value=label in self.state['open'])
+                    .props('dense expand-separator')
+                    .classes('w-full folder-group')
+                    .on_value_change(lambda e, k=label: self.remember_open(k, e.value))
+                )
+                self.folder_groups[label] = {'exp': exp, 'paths': paths}
+                with exp, ui.list().props('dense separator').classes('w-full pl-2'):
+                    self.folder_rows(children)
+                continue
+            is_item = self.item_state(p) is not None
+            with ui.item(on_click=lambda p=p: self.browse(p)).classes(
+                'skao-selected' if p == self.item else ''
+            ) as item:
+                w = self.folder_items[p] = {'item': item, 'text': p.name}
+                # Quasar's 56px avatar column leaves too little room for the name beside the task icons
+                with ui.item_section().props('avatar').style('min-width: 36px'):
+                    icon = ui.icon(self.item_icon if is_item else 'folder', color='grey')
+                with ui.item_section():
+                    # Truncate rather than run under the task icons
+                    label = ui.label(p.name).classes('ellipsis')
+                if is_item:
+                    with ui.item_section().props('side') as side, ui.row().classes('gap-1 no-wrap') as icons:
+                        pass
+                    w |= {'icon': icon, 'label': label, 'side': side, 'reports': icons, 'state': None}
+
+    def remember_open(self, label: str, value: bool):
+        """Keep the sections the user opens or closes, but not those a search opened."""
+        if not self.state['filter']:
+            (self.state['open'].add if value else self.state['open'].discard)(label)
 
     def paint_folder(self):
         """Update the folder list's item icons, tooltips and task icons in place, sending only what changed."""
@@ -474,6 +536,10 @@ class ReportPage:
         for w in self.folder_items.values():
             w['item'].set_visibility(matches(self.state['filter'], w['text']))
             shown += w['item'].visible
+        # A section shows while a folder in it does; a search opens it, and clearing the search restores it
+        for label, g in self.folder_groups.items():
+            g['exp'].set_visibility(any(self.folder_items[p]['item'].visible for p in g['paths']))
+            g['exp'].set_value(bool(self.state['filter']) or label in self.state['open'])
         self.folder_ui['none'].set_visibility(bool(self.folder_items) and not shown)
 
     @ui.refreshable_method
