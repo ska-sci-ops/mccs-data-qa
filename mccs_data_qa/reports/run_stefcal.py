@@ -31,6 +31,7 @@ from mccs_data_qa.reports.report import (
     args_table,
     base_parser,
     cal_variant,
+    cal_files,
     calibrate_channel,
     calibrate_sweep,
     check_cal_args,
@@ -404,16 +405,13 @@ def run_stefcal(
     def fig(fn, caption):
         return figs([fn.removesuffix('.png')], prefix='', captions=[caption])
 
-    cal_links = ''.join(
-        f'<li><a href="{os.path.basename(p)}">{os.path.basename(p)}</a></li>'
-        for p in sorted(cal_paths, key=station_key)
-    )
+    cal_links = cal_files(sorted(cal_paths, key=station_key), outdir_path)
     tabs = [
         (
             'calfreq',
             'Calibration vs frequency',
             f'<div class="card"><h2>Calibration summary</h2>{summary}'
-            f'<h2>Calibration files</h2><ul>{cal_links}</ul></div>'
+            f'<h2>Calibration files</h2>{cal_links}</div>'
             # A failing plot shows its error; the summary and cal file links still render
             + guarded(
                 'Gain plots',

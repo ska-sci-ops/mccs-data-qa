@@ -23,6 +23,7 @@ import pylab as plt
 from loguru import logger
 from mccs_data_qa.reports.report import (
     args_table,
+    cal_files,
     cluster_tabs,
     figs,
     guarded_tab,
@@ -401,12 +402,8 @@ def delay_fit_report(
 
     summary = table(['Calibration', *SUMMARY_COLS], [_summary_row(name, res) for name, res in results.items()])
 
-    def rel(path: str) -> str:
-        return Path(path).resolve().relative_to(outdir.resolve()).as_posix()
-
-    cal_links = ''.join(
-        f'<li><a href="{rel(r["delay_cal"])}">{rel(r["delay_cal"])}</a> (from {r["file"]})</li>'
-        for r in results.values()
+    cal_links = cal_files(
+        [r['delay_cal'] for r in results.values()], outdir, [f'(from {r["file"]})' for r in results.values()]
     )
     ant_tables = ''.join(
         f'<details><summary>{name}</summary>{_antenna_table(res)}</details>' for name, res in results.items()
@@ -433,7 +430,7 @@ def delay_fit_report(
             'summary',
             'Summary',
             f'<div class="card"><h2>Delay fits</h2>{summary}'
-            f'<h2>Delay-model calibration files</h2><ul>{cal_links}</ul></div>',
+            f'<h2>Delay-model calibration files</h2>{cal_links}</div>',
         ),
         # Plot tabs are guarded: a plot that fails shows its error, the rest of the report still renders
         guarded_tab(

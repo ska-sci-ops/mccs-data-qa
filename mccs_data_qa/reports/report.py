@@ -508,6 +508,76 @@ def table(header: list, rows: list) -> str:
     return f'<table><tr>{th}</tr>{trs}</table>'
 
 
+def _runs(mask: np.ndarray, x: np.ndarray) -> str:
+    """Contiguous True runs of a mask as 'a–b' ranges of x (MHz), e.g. '100.0, 150.8–152.3'."""
+    idx = np.flatnonzero(mask)
+    if not len(idx):
+        return 'none'
+    # Split where consecutive flagged indices jump
+    parts = np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1)
+    return ', '.join(f'{x[p[0]]:.1f}' if len(p) == 1 else f'{x[p[0]]:.1f}&ndash;{x[p[-1]]:.1f}' for p in parts)
+
+
+def _value_html(v) -> str:
+    """A provenance value: a nested table for a dict, a shape and range for an array, else its text."""
+    if isinstance(v, dict):
+        return table(['Key', 'Value'], [(html.escape(str(k)), _value_html(x)) for k, x in v.items()])
+    if isinstance(v, np.ndarray) and v.size > 8:
+        text = f'array {v.shape} {v.dtype}'
+        a = np.abs(v) if np.iscomplexobj(v) else v
+        if np.issubdtype(a.dtype, np.number) and np.isfinite(a).any():
+            text += f', {"|x| " if np.iscomplexobj(v) else ""}min {np.nanmin(a):.4g}, median {np.nanmedian(a):.4g}, max {np.nanmax(a):.4g}'
+        return text
+    if isinstance(v, float | np.floating):
+        return f'{v:.6g}'
+    return html.escape(str(v.tolist() if isinstance(v, np.ndarray | np.generic) else v))
+
+
+def cal_info(cal) -> str:
+    """HTML summary of a UVXAntennaCal: shape, frequencies, flags and provenance."""
+    g = cal.gains
+    f_mhz = g.frequency.values / 1e6
+    ant_flags = cal.flags.antenna.values
+    ch_flags = cal.flags.channel.values
+    ants = cal.flags.antenna.antenna.values
+    rows = [
+        ('Station', cal.telescope),
+        ('Method', cal.method),
+        ('Unit', cal.unit or '&ndash;'),
+        ('Gains', ' &times; '.join(f'{n} {d}' for d, n in g.sizes.items()) + f' ({g.dtype})'),
+        ('Polarizations', ', '.join(map(str, g.polarization.values))),
+        ('Frequency', f'{f_mhz.min():.1f}&ndash;{f_mhz.max():.1f} MHz'),
+        ('Flagged antennas', f'{int(ant_flags.sum())} / {len(ant_flags)}: {", ".join(ants[ant_flags]) or "none"}'),
+        ('Flagged channels', f'{int(ch_flags.sum())} / {len(ch_flags)}, MHz: {_runs(ch_flags, f_mhz)}'),
+    ]
+    summary = table(['Field', 'Value'], rows)
+    return f'{summary}<h3>Provenance</h3>{_value_html(cal.provenance)}'
+
+
+def cal_files(paths: list, base: str | Path, notes: list | None = None) -> str:
+    """List of cal files, each linked relative to `base`: the name opens a modal of `cal_info`, the icon downloads.
+
+    Args:
+        paths (list): Cal file paths.
+        base (str | Path): Folder of the report page, which the links are relative to.
+        notes (list | None): Text after each link, e.g. '(from x.uvx)'.
+    """
+    from ska_ost_low_uv.io import read_cal
+
+    items = []
+    for i, (p, note) in enumerate(zip(paths, notes or [''] * len(paths), strict=True)):
+        href = html.escape(Path(p).resolve().relative_to(Path(base).resolve()).as_posix())
+        # A cal that fails to read still gets its download link
+        body, _ = guarded(f'{href} contents', lambda p=p: cal_info(read_cal(str(p))))
+        download = f'<a href="{href}" download class="download" aria-label="Download {href}">&#x2913; Download</a>'
+        items.append(
+            f'<li><a href="{href}" data-dialog="cal-{i}" title="Show its contents">{href}</a> {download} {note}'
+            f'<dialog id="cal-{i}" class="info-dialog"><button type="button" aria-label="Close" title="Close">'
+            f'&times;</button><h2>{href} {download}</h2>{body}</dialog></li>'
+        )
+    return f'<ul class="cal-files">{"".join(items)}</ul>'
+
+
 def args_table(args: dict) -> str:
     """Settings table of command-line arguments, from {dest: value}."""
     return table(

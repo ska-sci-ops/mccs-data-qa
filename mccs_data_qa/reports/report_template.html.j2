@@ -96,6 +96,25 @@
     font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--text);
     background: rgba(255, 255, 255, .85);
   }
+  /* A file's contents, opened from its link */
+  .info-dialog {
+    border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.5rem 1.5rem; color: var(--text);
+    width: min(60rem, 95vw); max-height: 90vh; overflow: auto;
+  }
+  .info-dialog::backdrop { background: rgba(10, 29, 69, .5); }
+  .info-dialog h2 { margin-top: .25rem; padding-right: 2rem; }
+  .info-dialog h3 { font-weight: 400; margin: 1.25rem 0 .5rem; }
+  .info-dialog td, .info-dialog th { text-align: left; vertical-align: top; }
+  .info-dialog > button {
+    position: sticky; float: right; top: 0; width: 2rem; height: 2rem; border: 0; border-radius: 50%;
+    font-size: 1.4rem; line-height: 1; cursor: pointer; color: var(--text); background: var(--bg);
+  }
+  .cal-files li { margin: .3rem 0; }
+  a.download {
+    display: inline-block; margin-left: .4rem; padding: .05rem .55rem; border: 1px solid var(--border);
+    border-radius: 999px; font-size: .75rem; text-decoration: none; vertical-align: middle;
+  }
+  a.download:hover { background: var(--bg); }
 </style>
 </head>
 <body>
@@ -180,6 +199,19 @@
   lightbox.addEventListener('click', e => {
     if (e.target === lightbox || e.target.closest('button')) lightbox.close();
   });
+  // A link with data-dialog opens that dialog; it closes by its X, Esc, or a click outside it
+  document.addEventListener('click', e => {
+    const a = e.target.closest('a[data-dialog]');
+    if (!a) return;
+    e.preventDefault();
+    document.getElementById(a.dataset.dialog).showModal();
+  });
+  document.querySelectorAll('.info-dialog').forEach(d => d.addEventListener('click', e => {
+    // The dialog's own padding is also e.target === d, so test the click is outside its box
+    const r = d.getBoundingClientRect();
+    const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    if ((e.target === d && outside) || e.target.closest('.info-dialog > button')) d.close();
+  }));
   // Each .tabs row switches only its own panels, so tab rows can nest
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
