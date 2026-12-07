@@ -2,12 +2,12 @@
 
 Five checks run on each station, each only where the data allow it:
 
-* Holography, when the Sun is up at --freq-idx. The station is phased up on the Sun and each antenna's
+* Holography, when the Sun is up at --freq-mhz. The station is phased up on the Sun and each antenna's
   correlation with it measured. An antenna far below the station median is missing. With a calibration
   run, an antenna whose calibrated phase differs from its neighbours' is reported too: the aperture image
   draws every antenna at its surveyed position, so a misplaced or mis-wired antenna shows a wrong phase
   rather than a wrong position.
-* UV distance, at --freq-idx, on raw visibilities so that a calibration cannot hide a swap. Each
+* UV distance, at --freq-mhz, on raw visibilities so that a calibration cannot hide a swap. Each
   baseline's normalised correlation is compared with that of baselines of about the same length, which
   removes the structure of the sky (sinc-like when the Sun is up). Swapped polarisations and dead or
   noisy inputs stand out.
@@ -38,11 +38,12 @@ import numpy as np
 import pylab as plt
 from loguru import logger
 from mccs_data_qa.reports.delay_fit_report import _plot_delays, add_fit_args, parse_ref_ant, pin_phase0
-from mccs_data_qa.reports.holo_suncal import DEFAULT_FREQ_IDX, MIN_SUN_ALT, aperture_phase_range
+from mccs_data_qa.reports.holo_suncal import DEFAULT_FREQ_MHZ, MIN_SUN_ALT, aperture_phase_range
 from mccs_data_qa.reports.report import (
     AA1_GRID,
     args_table,
     bad_channel_times,
+    channel_at,
     cluster_tabs,
     find_station_files,
     guarded,
@@ -700,7 +701,7 @@ MATRIX_CSS = (
 def diagnose(
     files: list[str],
     outdir: str = 'diagnose',
-    freq_idx: int = DEFAULT_FREQ_IDX,
+    freq_mhz: float = DEFAULT_FREQ_MHZ,
     caldir: str | None = None,
     sigma_thr: float = 5.0,
     limits: dict | None = None,
@@ -715,8 +716,8 @@ def diagnose(
     Args:
         files (list): UVX files, one per station.
         outdir (str): Output directory.
-        freq_idx (int): Channel for the holography, UV distance and time checks. It is clamped to the file's
-            channels and moved to the nearest channel without RFI, a bad timestamp or a cal flag.
+        freq_mhz (float): Frequency (MHz) for the holography, UV distance and time checks: each station's
+            nearest channel, moved to the nearest channel without RFI, a bad timestamp or a cal flag.
         caldir (str): Calibration run folder of `{station}.cal` files, or None to skip the cal check.
         sigma_thr (float): Robust outlier threshold, in sigma.
         limits (dict): Absolute limits, overriding those in `LIMITS`.
@@ -738,7 +739,7 @@ def diagnose(
     plots = {k: {} for k in CHECKS}
     notes = {k: [] for k in CHECKS}
     errors = dict.fromkeys(CHECKS, '')
-    chans = {}
+    chans = {}  # Frequency (MHz) used per station
 
     # Stations run one at a time, holding one sweep in memory; run_in_parallel them if too slow
     for fn in files:
@@ -775,14 +776,14 @@ def diagnose(
         if cal_ok:
             chan_flags |= cal.flags.channel.values
             aa.set_cal(cal)
-        idx = min(freq_idx, len(aa.f) - 1)
+        want = idx = channel_at(aa, freq_mhz)
         good = np.flatnonzero(~chan_flags)
         if good.size and idx not in good:
             idx = int(good[np.argmin(np.abs(good - idx))])
-        if idx != freq_idx:
-            logger.info(f'{name}: channel {freq_idx} is unavailable or flagged, so channel {idx} is used')
+        if idx != want:
+            logger.info(f'{name}: channel {want} is flagged, so channel {idx} is used')
         aa.set_idx(f=idx)
-        chans[name] = idx
+        chans[name] = f'{aa.f[idx].to_value("MHz"):.2f}'
 
         positions = {cal.telescope: dict(zip(ants, aa.xyz_enu, strict=True))} if cal is not None else None
         checks = {
@@ -870,7 +871,7 @@ def diagnose(
     n_ants = len({(r['station'], r['antenna']) for r in all_issues})
     info = [
         ('Stations', f'{len(stations)}: {", ".join(stations)}'),
-        ('Channel', ', '.join(sorted({str(c) for c in chans.values()})) + f' (requested {freq_idx})'),
+        ('Frequency', ', '.join(sorted(set(chans.values()))) + f' MHz (requested {freq_mhz:g})'),
         ('UTC start', first['UTC start']),
         ('LST start', first['LST start']),
         ('Calibration run', html.escape(Path(caldir).name) if caldir else 'none'),
@@ -891,11 +892,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     g = p.add_argument_group('checks')
     g.add_argument(
-        '--freq-idx',
-        type=int,
-        default=DEFAULT_FREQ_IDX,
-        help='Channel for the holography, UV distance and time checks; a flagged channel is replaced by the '
-        'nearest clean one',
+        '--freq-mhz',
+        type=float,
+        default=DEFAULT_FREQ_MHZ,
+        help="Frequency (MHz) for the holography, UV distance and time checks: each station's nearest channel, "
+        'or the nearest clean one if that is flagged',
     )
     helps = {
         'missing_db': 'Holography: an antenna this many dB below the station median is missing',
@@ -921,7 +922,7 @@ def main():
     index_fn = diagnose(
         files,
         outdir=args.outdir,
-        freq_idx=args.freq_idx,
+        freq_mhz=args.freq_mhz,
         caldir=args.caldir,
         sigma_thr=args.sigma_thr,
         limits={k: getattr(args, k) for k in LIMITS},

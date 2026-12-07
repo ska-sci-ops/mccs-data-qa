@@ -4,7 +4,7 @@ Runs JishnuCal self-holography (Thekkeppattu et al. 2024) on every channel of ea
 Sun as the calibrator. This is a calibration run like those of run_stefcal.py: `{station}.cal` goes in
 `<outdir>/sun-holography/`, and `<outdir>/index.html` compares it with the other runs there. Delays are
 then fitted to the gain phases (see delay_fit_report.py), written to the run's `delay/` folder, and the
-report adds aperture illumination images and far-field beam cuts at --freq-idx, before calibration,
+report adds aperture illumination images and far-field beam cuts at --freq-mhz, before calibration,
 with the holography cal, and with the delay-model cal, grouped by station cluster (S8, S9, S10).
 With --eep, each antenna's embedded element response toward the Sun is divided out of the gains, and the run
 goes in `<outdir>/sun-holography_<eep>/`.
@@ -31,6 +31,7 @@ from mccs_data_qa.reports.report import (
     AA1_GRID,
     BEAMS,
     calibrate_sweep,
+    channel_at,
     cluster_tabs,
     find_station_files,
     guarded,
@@ -45,7 +46,7 @@ from ska_ost_low_uv.io import read_cal, write_cal
 from ska_ost_low_uv.parallelize import run_in_parallel, task
 from ska_ost_low_uv.postx import ApertureArray
 
-DEFAULT_FREQ_IDX = 192
+DEFAULT_FREQ_MHZ = 250.0
 MIN_SUN_ALT = 20  # deg; below this the Sun no longer dominates the diffuse sky in every channel
 PHASE_RANGES = (5, 10, 15, 30, 45, 90, 180)  # deg; aperture phase colour scales to choose from
 # m; JishnuCal baseline cut against the diffuse sky. Longer cuts bias the gain amplitudes, as central antennas
@@ -140,15 +141,15 @@ def _holo_sweep(
     return cal_path
 
 
-def _plot_apertures(fn: str, cal_paths: dict, freq_idx: int, plotdir: Path, ignore_static_flags: bool) -> tuple:
+def _plot_apertures(fn: str, cal_paths: dict, freq_mhz: float, plotdir: Path, ignore_static_flags: bool) -> tuple:
     """Aperture illumination and far-field beam before calibration and with each cal in `cal_paths`.
 
-    Uses the channel nearest freq_idx that is unflagged in every cal.
+    Uses the channel nearest freq_mhz that is unflagged in every cal.
 
     Args:
         fn (str): UVX station sweep file.
         cal_paths (dict): {label: cal file path}.
-        freq_idx (int): Channel index to plot.
+        freq_mhz (float): Frequency (MHz) to plot.
         plotdir (Path): Output directory for the PNGs.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX file.
 
@@ -158,13 +159,14 @@ def _plot_apertures(fn: str, cal_paths: dict, freq_idx: int, plotdir: Path, igno
         farfields (list): (stem, caption) per far-field beam plot.
     """
     cals = {label: read_cal(path) for label, path in cal_paths.items()}
+    aa = ApertureArray(read_station(fn, ignore_static_flags))
+    aa.set_task_verbosity('silent')
+    freq_idx = channel_at(aa, freq_mhz)
     ok = np.flatnonzero(~np.any([c.flags.channel.values for c in cals.values()], axis=0))
     if ok.size and freq_idx not in ok:
         new_idx = int(ok[np.argmin(np.abs(ok - freq_idx))])
         logger.info(f'Channel {freq_idx} is flagged, using channel {new_idx} for the aperture images')
         freq_idx = new_idx
-    aa = ApertureArray(read_station(fn, ignore_static_flags))
-    aa.set_task_verbosity('silent')
     aa.set_idx(f=freq_idx)
     holo = aa.calibration.holography
     holo.set_cal_src(aa.coords.get_sun())
@@ -193,7 +195,7 @@ def _plot_apertures(fn: str, cal_paths: dict, freq_idx: int, plotdir: Path, igno
 def holo_suncal(
     files: list[str],
     outdir: str = 'calibration',
-    freq_idx: int = DEFAULT_FREQ_IDX,
+    freq_mhz: float = DEFAULT_FREQ_MHZ,
     n_jobs: int = 4,
     reuse_cal: bool = False,
     ignore_static_flags: bool = False,
@@ -212,7 +214,7 @@ def holo_suncal(
     Args:
         files (list): UVX sweep files, one per station.
         outdir (str): Parent folder of the calibration run folders.
-        freq_idx (int): Channel index for the aperture illumination images.
+        freq_mhz (float): Frequency (MHz) of the aperture illumination images: each station's nearest channel.
         n_jobs (int): Stations calibrated in parallel.
         reuse_cal (bool): Keep existing `{station}.cal` files in the run folder instead of recalibrating.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX files.
@@ -243,7 +245,7 @@ def holo_suncal(
         # One station's plot failing shows as an error card, not a lost report
         body, ok = guarded(
             f'Aperture plots of {Path(fn).name}',
-            lambda fn=fn, cals=cals: _plot_apertures(fn, cals, freq_idx, plotdir, ignore_static_flags),
+            lambda fn=fn, cals=cals: _plot_apertures(fn, cals, freq_mhz, plotdir, ignore_static_flags),
         )
         if ok:
             name, apertures[name], farfields[name] = body
@@ -276,7 +278,9 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='Keep existing {station}.cal files in the run folder instead of recalibrating',
     )
-    io.add_argument('--freq-idx', type=int, default=DEFAULT_FREQ_IDX, help='Channel index for the aperture images')
+    io.add_argument(
+        '--freq-mhz', type=float, default=DEFAULT_FREQ_MHZ, help='Frequency (MHz) of the aperture images'
+    )
     p.add_argument(
         '--eep',
         choices=['none', *(b for b in BEAMS if b.startswith('eep-'))],
@@ -298,7 +302,7 @@ def main():
     index_fn = holo_suncal(
         files,
         outdir=args.outdir,
-        freq_idx=args.freq_idx,
+        freq_mhz=args.freq_mhz,
         n_jobs=args.n_jobs,
         reuse_cal=args.reuse_cal,
         ignore_static_flags=args.ignore_static_flags,

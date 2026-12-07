@@ -25,6 +25,7 @@ from mccs_data_qa.reports.report import (
     bad_channel_times,
     base_parser,
     calibrate_channel,
+    channel_at,
     check_cal_args,
     figs,
     find_station_files,
@@ -45,14 +46,14 @@ from ska_ost_low_uv.postx.coords.coord_utils import sky2hpix
 from ska_ost_low_uv.postx.imaging.pol_image import PolHpxImage
 from ska_ost_low_uv.postx.simulation.beam_sim import sim_station_beam_properties
 
-DEFAULT_FREQ_IDX = 77
+DEFAULT_FREQ_MHZ = 160.0
 DEFAULT_DG_THRESHOLD = 0.005
 SUN_MASK_FWHM = 3  # Radius, in station beam FWHMs, excluded around the Sun when setting colour scales
 
 
 def _load_and_calibrate(
     files: list[str],
-    freq_idx: int,
+    freq_mhz: float,
     sigma_thr: float,
     dg_threshold: float,
     sky_model: str = 'gsm16',
@@ -63,7 +64,7 @@ def _load_and_calibrate(
     ignore_static_flags: bool = False,
     min_baseline: float = 0,
 ) -> tuple[dict, dict, dict, list[str], dict, dict]:
-    """Read each UVX file, run flagging + stefcal at freq_idx, and flag bad stations by dG.
+    """Read each UVX file, run flagging + stefcal at the channel nearest freq_mhz, and flag bad stations by dG.
 
     The calibration options are those of `report.calibrate_channel()`. With sun+sky and the Sun up,
     suncal (options in `suncal_kwargs`) also fits the Sun's flux density.
@@ -72,7 +73,7 @@ def _load_and_calibrate(
         aas (dict): ApertureArray per station name.
         dgs (dict): Final stefcal dG per station name.
         suns (dict): suncal provenance per station name, or None where the Sun wasn't used.
-        bad_stations (list): Stations with dG above dg_threshold (or NaN), a bad timestamp at freq_idx,
+        bad_stations (list): Stations with dG above dg_threshold (or NaN), a bad timestamp at that channel,
             or no suncal flux scale.
         failed (dict): Error per station (file name, if it could not be read) that failed to load or
             calibrate; these are left out of the other outputs.
@@ -88,7 +89,7 @@ def _load_and_calibrate(
             continue
         aa.set_task_verbosity('silent')
         # All calibration, plots and images use this channel
-        aa.set_idx(f=freq_idx)
+        aa.set_idx(f=channel_at(aa, freq_mhz))
         aas[aa.name], srcs[aa.name] = aa, fn
 
     dgs, suns, bad_stations = {}, {}, []
@@ -110,7 +111,7 @@ def _load_and_calibrate(
         suns[name] = cal.provenance.get('suncal')
         # With a bad timestamp its sky model (and so its cal and images) is for the wrong time, and
         # without a suncal flux scale its gains are not in Jy. A NaN dG means the cal diverged.
-        bad_time = bad_channel_times(aa.uvx)[freq_idx]
+        bad_time = bad_channel_times(aa.uvx)[aa.idx['f']]
         no_scale = suns[name] is not None and not suns[name]['flux_scale']
         if not dgs[name] <= dg_threshold or bad_time or no_scale:
             bad_stations.append(name)
@@ -224,7 +225,7 @@ def _plot_frac_diff(
     return fn
 
 
-def _combined_healpix(aas: dict, bad_stations: list[str], freq_idx: int, outdir: Path) -> tuple[str, str]:
+def _combined_healpix(aas: dict, bad_stations: list[str], outdir: Path) -> tuple[str, str]:
     """Average the healpix image across good stations, plot it, and write it to FITS."""
     good = {name: aa for name, aa in aas.items() if name not in bad_stations}
     hpxs = {name: aa.imaging.make_healpix(vis='cal', include_autos=True) for name, aa in good.items()}
@@ -252,7 +253,7 @@ def _combined_healpix(aas: dict, bad_stations: list[str], freq_idx: int, outdir:
     # If the Sun mask leaves no finite sky, scale to the whole image (an all-NaN max breaks the colorbar)
     vmax = np.nanmax(sky) if np.isfinite(sky).any() else np.nanmax(img_i)
 
-    f_mhz = aa.f[freq_idx].to_value('MHz')
+    f_mhz = aa.f[aa.idx['f']].to_value('MHz')
     plt.figure(figsize=(6, 6))
     aa.viewer.mollview(
         hpx_avg,
@@ -277,7 +278,7 @@ def _combined_healpix(aas: dict, bad_stations: list[str], freq_idx: int, outdir:
 def quicklook_aa1(
     files: list[str],
     outdir: str = 'aa1_qa_report',
-    freq_idx: int = DEFAULT_FREQ_IDX,
+    freq_mhz: float = DEFAULT_FREQ_MHZ,
     dg_threshold: float = DEFAULT_DG_THRESHOLD,
     sigma_thr: float = DEFAULT_SIGMA_THR,
     sky_model: str = 'gsm16',
@@ -294,7 +295,7 @@ def quicklook_aa1(
     Args:
         files (list): UVX files, one per station.
         outdir (str): Output directory for the report.
-        freq_idx (int): Frequency channel index to calibrate and image at.
+        freq_mhz (float): Frequency (MHz) to calibrate and image at: each station's nearest channel.
         dg_threshold (float): Stations with a final stefcal dG above this are excluded.
         sigma_thr (float): Antenna gain outlier threshold.
         sky_model (str): Diffuse sky model to calibrate against.
@@ -314,7 +315,7 @@ def quicklook_aa1(
 
     aas, dgs, suns, bad_stations, failed, srcs = _load_and_calibrate(
         files,
-        freq_idx,
+        freq_mhz,
         sigma_thr,
         dg_threshold,
         sky_model,
@@ -372,7 +373,7 @@ def quicklook_aa1(
             return fig(fn_x, 'X-pol') + fig(fn_y, 'Y-pol')
 
         def combined():
-            fn_png, fn_fits = _combined_healpix(aas, bad_stations, freq_idx, outdir_path)
+            fn_png, fn_fits = _combined_healpix(aas, bad_stations, outdir_path)
             return fig(fn_png, f'Station-averaged healpix image, <a href="{fn_fits}">download FITS</a>')
 
         plot_tabs += [
@@ -382,10 +383,11 @@ def quicklook_aa1(
 
     stations = list(aas)
     any_aa = next(iter(aas.values()))
+    freqs = {f'{aa.f[aa.idx["f"]].to_value("MHz"):.2f}' for aa in aas.values()}
     utc0, lst0 = obs_start(any_aa.uvx)
     info = [
         ('Stations', f'{len(stations)}: {", ".join(stations)}'),
-        ('Frequency', f'{any_aa.f[freq_idx].to("MHz").value:.2f} MHz (channel {freq_idx})'),
+        ('Frequency', f'{", ".join(sorted(freqs))} MHz (requested {freq_mhz:g})'),
         ('UTC start', utc0),
         ('LST start', lst0),
     ]
@@ -393,7 +395,7 @@ def quicklook_aa1(
     badges += ''.join(f'<span class="badge">{html.escape(name)} failed</span>' for name in failed)
     if cli_args is None:
         cli_args = {
-            'freq_idx': freq_idx,
+            'freq_mhz': freq_mhz,
             'dg_threshold': dg_threshold,
             'sigma_thr': sigma_thr,
             'sky_model': sky_model,
@@ -444,7 +446,7 @@ def quicklook_aa1(
             'settings',
             'Settings',
             f'<div class="card"><h2>Runtime arguments</h2>{settings_table}'
-            f'<h2>Calibration at channel {freq_idx}{suncal_note}</h2>{cal_table}</div>',
+            f'<h2>Calibration at {freq_mhz:g} MHz{suncal_note}</h2>{cal_table}</div>',
         ),
     ]
     index_fn = outdir_path / 'index.html'
@@ -456,10 +458,10 @@ def build_parser() -> argparse.ArgumentParser:
     """Command-line argument parser."""
     parser = base_parser(__doc__, outdir='aa1_qa_report', sigma_thr=DEFAULT_SIGMA_THR)
     parser.add_argument(
-        '--freq-idx',
-        type=int,
-        default=DEFAULT_FREQ_IDX,
-        help='Frequency channel index to calibrate at',
+        '--freq-mhz',
+        type=float,
+        default=DEFAULT_FREQ_MHZ,
+        help='Frequency (MHz) to calibrate and image at; each station uses its nearest channel',
     )
     parser.add_argument(
         '--dg-threshold',
@@ -479,7 +481,7 @@ def main():
     index_fn = quicklook_aa1(
         files,
         outdir=args.outdir,
-        freq_idx=args.freq_idx,
+        freq_mhz=args.freq_mhz,
         dg_threshold=args.dg_threshold,
         sigma_thr=args.sigma_thr,
         sky_model=args.sky_model,

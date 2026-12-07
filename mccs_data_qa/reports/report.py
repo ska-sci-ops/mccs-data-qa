@@ -574,6 +574,20 @@ def obs_start(uvx) -> tuple[str, str]:
     return t0.strftime('%Y-%m-%d %H:%M:%S'), lst.to_string(unit='hourangle', sep=':', precision=0, pad=True)
 
 
+def channel_at(aa, freq_mhz: float) -> int:
+    """Channel of a station nearest `freq_mhz`.
+
+    Sweeps start at different frequencies, so a channel index is a different frequency on each station.
+    Logs a warning if the nearest channel is more than a channel width away.
+    """
+    f = aa.f.to_value('MHz')
+    idx = int(np.argmin(np.abs(f - freq_mhz)))
+    width = np.median(np.abs(np.diff(f))) if len(f) > 1 else 0
+    if abs(f[idx] - freq_mhz) > width:
+        logger.warning(f'{aa.name}: no channel at {freq_mhz:g} MHz, so {f[idx]:.2f} MHz (channel {idx}) is used')
+    return idx
+
+
 def bad_channel_times(uvx, tol_s: float = CHANNEL_TIME_TOL_S) -> np.ndarray:
     """Channels of a frequency sweep whose timestamp is off the sweep's regular time step.
 

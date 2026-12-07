@@ -93,7 +93,7 @@ a cable on the wrong input. It compares each baseline's correlation with that of
 length to find swapped polarisations and dead inputs, compares bandpasses across the station, follows
 power and correlation across integrations, and, with a calibration run, looks for poor or outlying delay
 fits. The report lists every failure with its likely cause, shows a pass, warn or fail matrix of all
-antennas, and writes the failures to `issues.csv`. `--freq-idx` sets the channel used for the holography,
+antennas, and writes the failures to `issues.csv`. `--freq-mhz` sets the frequency used for the holography,
 UV distance and time checks.
 
 The Calibration task can also run the MCCS station calibration solver with the SFT's GSM, SUN and
