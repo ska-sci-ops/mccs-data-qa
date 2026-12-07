@@ -236,6 +236,8 @@ def form_error(setdir: Path, name: str, argv: list[str], caldirs: list[Path]) ->
     """argparse's error for a report's argv with the set's arguments added, as the queue will run it, or ''."""
     if name == 'delay_fit' and not caldirs:
         return 'no calibration run to fit'
+    if name == 'delay_fit' and (failed := [d.name for d in caldirs if failed_cal(d)]):
+        return f'calibration run {", ".join(failed)} failed QA'
     job = report_job(setdir, name, argv, run_dir(setdir, name), caldirs)
     return argv_error(PARSERS[module_of(SCRIPTS[name])], job.command_argv())
 
@@ -649,13 +651,25 @@ def cal_runs_coming(setdir: Path) -> list[Path]:
     return live + [j.dir for j in REPORTS.jobs if j.set == setdir and j.name in CALIBRATION]
 
 
+def failed_cal(d: Path) -> bool:
+    """Whether a calibration run folder is marked QA fail and isn't being run again, so delay fit can't read it."""
+    if d.parent.name != 'calibration':
+        return False
+    return d not in cal_runs_coming(set_of(d)) and run_qa(d) == 'fail'
+
+
+def fit_runs(setdir: Path) -> list[Path]:
+    """Calibration runs of a set delay fit can read, done or coming: those not marked QA fail."""
+    return [d for d in dict.fromkeys(cal_runs(setdir) + cal_runs_coming(setdir)) if not failed_cal(d)]
+
+
 def cal_paths(setdir: Path, names: list[str]) -> list[Path]:
     """Calibration (or delay fit, 'delay_fit/<run>') run folders of these names in a set.
 
-    FIT_ALL is every calibration run, done or coming; FIT_NEW those of them without a delay fit.
+    FIT_ALL is every calibration run delay fit can read, done or coming; FIT_NEW those of them without a delay fit.
     """
     if names in ([FIT_ALL], [FIT_NEW]):
-        runs = list(dict.fromkeys(cal_runs(setdir) + cal_runs_coming(setdir)))
+        runs = fit_runs(setdir)
         fitted = {d.name for d in delay_fit_runs(setdir)} if names == [FIT_NEW] else set()
         return [d for d in runs if d.name not in fitted]
     return [setdir / 'reports' / n if '/' in n else report_dir(setdir, 'calibration') / n for n in names]
@@ -670,10 +684,12 @@ def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> 
     have = {x.name for x in cal_runs(setdir) + cal_runs_coming(setdir)}
     have |= {f'delay_fit/{x.name}' for x in delay_fit_runs(setdir)} if name in DELAY_CAL else set()
     missing = [n for n in cal_names if n not in have]
+    failed = [d.name for d in cal_paths(setdir, cal_names) if failed_cal(d)] if name == 'delay_fit' else []
     reason = (
         unavailable(setdir, name, values)
         or ('No calibration run picked.' if name in NEEDS_CAL and not cal_names else '')
         or (f'No calibration run {", ".join(missing)}.' if missing else '')
+        or (f'Calibration run {", ".join(failed)} failed QA.' if failed else '')
         or ('Already queued or running.' if REPORTS.position(d) or (d in REPORTS.runs and REPORTS.runs[d].live) else '')
     )
     return reason, (d / 'index.html').exists()

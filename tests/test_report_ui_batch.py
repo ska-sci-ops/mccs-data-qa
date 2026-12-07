@@ -81,3 +81,23 @@ def test_fit_picks(ui, tmp_path):
     assert ui.cal_ready(compare)
     ui.REPORTS.jobs.append(ui.report_job(a, 'delay_fit', [], caldirs=[cal / 'run1']))
     assert not ui.cal_ready(compare)
+
+
+def test_fit_skips_failed_cal(ui, tmp_path):
+    """Delay fit won't read a calibration run marked QA fail, unless it is being run again."""
+    import json
+
+    a = make_set(ui, tmp_path, 'a', ['good', 'bad'])
+    cal = ui.report_dir(a, 'calibration')
+    (cal / 'bad' / 'run.json').write_text(json.dumps({'started': 1.0}))
+    (cal / 'bad' / 'qa.json').write_text(json.dumps({'status': 'fail', 'run_started': 1.0}))
+
+    assert ui.cal_paths(a, [ui.FIT_ALL]) == [cal / 'good']
+    assert ui.cal_paths(a, [ui.FIT_NEW]) == [cal / 'good']
+    assert ui.form_error(a, 'delay_fit', [], [cal / 'bad']) == 'calibration run bad failed QA'
+    assert ui.batch_state(a, 'delay_fit', {}, ['bad']) == ('Calibration run bad failed QA.', False)
+    assert ui.batch_state(a, 'delay_fit', {}, ['good']) == ('', False)
+
+    # Queued again, it will be fittable
+    ui.REPORTS.jobs.append(ui.report_job(a, 'calibration', [], cal / 'bad'))
+    assert set(ui.cal_paths(a, [ui.FIT_ALL])) == {cal / 'good', cal / 'bad'}

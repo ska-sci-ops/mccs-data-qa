@@ -2,7 +2,8 @@
 
 Lists every set in `<db>/calibration_sets.xlsx`, converts a set into `--root` with mccs-convert-set, and updates
 the database (mccs-spider, then mccs-analyse). These run in their own queue (calsets.TOOLS), alongside the
-reports. Registered by report_ui.main(); the grid columns are report_ui.set_columns().
+reports; their logs are on the Job history page. Registered by report_ui.main(); the grid columns are
+report_ui.set_columns().
 """
 
 import json
@@ -32,21 +33,19 @@ from mccs_data_qa.reports.ui.calsets import (
     set_of,
     set_row_state,
     set_tags,
-    tool_label,
 )
 from mccs_data_qa.reports.ui.disk import WARM_EVERY, warm
 from mccs_data_qa.reports.ui.jobs import Job, Run, ago
 from mccs_data_qa.reports.ui.report_ui import (
     QUEUE_TIP,
     TITLE,
+    page_links,
     queue_views,
     report_theme,
     set_columns,
-    tool_status,
 )
 from mccs_data_qa.reports.ui.ui_kit import (
     GRID_OPTIONS,
-    LogView,
     brand,
     confirm,
     options_form,
@@ -125,12 +124,12 @@ async def sets_page():
         STATE['dir'], STATE['set'] = d.parent, d
         ui.navigate.to('../')
 
-    def show_tool(d: Path, job: Job | None = None):
-        """Show the convert / database-update job in a folder: its run, or the queued job until it starts."""
-        r = TOOLS.runs.get(d)
-        if job is None:
-            job = TOOLS.job(d)
-        log.show(placeholder_run(job) if job and not (r and r.live) else r or Run.load(d))
+    def show_tool(d: Path):
+        """Open the Job history page on the convert / database-update job in a folder: its run, or the queued job
+        until it starts."""
+        r, job = TOOLS.runs.get(d), TOOLS.job(d)
+        STATE['show_tool'] = placeholder_run(job) if job and not (r and r.live) else r or Run.load(d)
+        ui.navigate.to('../jobs/')
 
     async def convert(row: dict):
         d = Path(row['folder'])
@@ -153,9 +152,8 @@ async def sets_page():
         if err := argv_error(PARSERS[CONVERT], argv):
             ui.notify(f'Not converted: {err}', type='negative')
             return
-        job = Job(conv, CONVERT, argv)
-        TOOLS.add(job)
-        show_tool(conv, job)
+        TOOLS.add(Job(conv, CONVERT, argv))
+        ui.notify(f'Converting set {row["set_id"]}: its log is on the Job history page')
         refresh_rows()
 
     async def confirm_reconvert(row: dict, d: Path) -> bool:
@@ -177,9 +175,8 @@ async def sets_page():
         argv += ['--no-skip-existing'] * (spider['new'] and spider['all'])
         argv += ['--no-upload'] * (not spider['upload'])
         # Always a new job: finished runs stay in TOOLS.runs, so checking only for a run would never queue another
-        job = Job(d, SPIDER, argv)
-        TOOLS.add(job)
-        show_tool(d, job)
+        TOOLS.add(Job(d, SPIDER, argv))
+        ui.notify('Updating the database: its log is on the Job history page')
 
     async def on_cell(e):
         a = e.args
@@ -236,35 +233,23 @@ async def sets_page():
             data = [{k: fmt(k, o[k]) for k in keys} for o in obs]
             search_table(cols, data)
 
-    def tick():
-        refresh_rows()
-        r = log.tick(TOOLS)
-        if r is None:
-            return
-        status, _ = tool_status(r)
-        took = f', {"running for" if r.live else "took"} {r.elapsed}' if r.elapsed else ''
-        job_title.set_text(f'{tool_label(r)}: {status}{took}')
-
     async def warm_rows():
         """Re-read the converted sets' row state in a worker thread, so refresh_rows() finds it cached."""
         await run.io_bound(warm, calsets.warm_sets, root, [Path(r['folder']) for r in rows])
 
     report_theme()
     with ui.header().classes('items-center gap-2'):
-        ui.button(icon='arrow_back', on_click=lambda: ui.navigate.to('../')).props('flat round color=white').tooltip(
-            'Back to the reports'
-        )
         brand(TITLE)
         ui.label('Calibration browser').classes('text-subtitle1 opacity-80')
         ui.space()
         queue_menu(
             queue_views(
                 lambda r: (STATE.update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
-                lambda r: log.show(r),
+                lambda r: (STATE.update(show_tool=r), ui.navigate.to('../jobs/')),
             ),
             QUEUE_TIP,
-            '../jobs/',
         )
+        page_links('sets/')
         reviewer_chip()
 
     with ui.column().classes('w-full gap-3'):
@@ -345,19 +330,9 @@ async def sets_page():
         ).classes('ui-grid w-full').style('height: 62vh')
         grid.on('cellClicked', on_cell)
 
-        with ui.row().classes('w-full no-wrap items-start gap-3'):
-            with ui.card().props('flat bordered').classes('w-1/2'):
-                selected()
-            with ui.card().props('flat bordered').classes('w-1/2'):
-                ui.label('Job log').classes('eyebrow')
-                ui.label(
-                    'Pick a conversion or database update from Queue. They run alongside the reports.'
-                ).classes('text-xs text-grey-7')
-                job_title = ui.label('No job selected').classes('text-subtitle1 mt-2')
-                log = LogView('40vh')
-    if shown := STATE.pop('show_tool', None):  # Picked in the report page's Queue menu
-        log.show(shown)
-    ui.timer(1.0, tick)
+        with ui.card().props('flat bordered').classes('w-full'):
+            selected()
+    ui.timer(1.0, refresh_rows)
     ui.timer(WARM_EVERY, warm_rows)
     ui.timer(5.0, reload_if_new)
     await ui.context.client.connected()

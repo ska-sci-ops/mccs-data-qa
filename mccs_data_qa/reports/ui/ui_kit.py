@@ -415,10 +415,9 @@ def set_max_jobs(queue: JobQueue, n):
     queue.start()
 
 
-def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recently completed jobs', history: str = ''):
-    """Header Queue button, the same on every page: per queue, its jobs at once, then running, queued and recently
-    completed jobs, with a badge counting those running or queued. history: URL of the job history page, if any,
-    relative to the page."""
+def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recently completed jobs'):
+    """Header Queue button, the same on every page: a tab per queue, with its jobs at once, then running, queued and
+    recently completed jobs, and a badge counting those running or queued."""
     live_rows = []  # (run, label) of each running job, updated by tick()
     state = [None]
 
@@ -426,79 +425,72 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
         menu.close()  # Else the menu covers the log it opened
         v.show(r)
 
+    # One instance per tab; refresh() rebuilds each with its own view, keeping the tab picked
     @ui.refreshable
-    def body():
-        live_rows.clear()
-        for k, v in enumerate(views):
-            q = v.queue.jobs
-            with ui.row().classes('w-full items-center' + ' mt-6' * (k > 0)):
-                ui.label(v.title).classes('text-subtitle1 grow')
-                ui.number(
-                    'At once', value=v.queue.max_jobs, min=1, max=MAX_JOBS, precision=0,
-                    on_change=lambda e, v=v: set_max_jobs(v.queue, e.value),
-                ).props('dense outlined').classes('w-24').tooltip(
-                    'Jobs of this queue run at once. Each uses its own memory: see Memory above.'
-                )
-            live = v.queue.live()
-            ui.label('Running').classes('eyebrow')
-            if not live:
-                ui.label('Nothing running.').classes('text-xs text-grey-7')
-            for r in live:
-                with ui.row().classes('w-full items-center no-wrap'):
-                    ui.label(v.label(r)).classes('grow')
-                    live_rows.append((r, ui.label().classes('text-xs text-grey-7')))
-                    ui.button(icon='visibility', on_click=lambda r=r, v=v: show(v, r)).props('flat dense').tooltip(
-                        'Show log'
-                    )
-                    ui.button(icon='stop', color='negative', on_click=lambda r=r: cancel_run(r)).props(
-                        'flat dense'
-                    ).tooltip('Cancel')
-            with ui.row().classes('w-full items-center mt-2'):
-                ui.label(f'Queued ({len(q)})').classes('eyebrow grow')
-                ui.button('Clear', icon='clear_all', on_click=v.queue.clear).props('flat dense').set_enabled(bool(q))
-            if not q:
-                ui.label(f'The queue is empty. {v.idle}').classes('text-xs text-grey-7')
-            for i, x in enumerate(q):
-                with ui.row().classes('w-full items-center no-wrap'):
-                    ui.label(f'{i + 1}.').classes('w-6')
-                    with ui.column().classes('grow gap-0'):
-                        ui.label(v.label(x))
-                        ui.label(v.detail(x)).classes('text-xs text-grey-7 font-mono break-all')
-                    blocked = v.queue.blocked(x)
-                    ui.button(icon='play_arrow', color='positive', on_click=lambda x=x, v=v: v.queue.run_now(x)).props(
-                        'flat dense'
-                    ).tooltip(blocked or v.tip).set_enabled(not blocked)
-                    for icon, step, tip in (
-                        ('vertical_align_top', -len(q), 'Move to top'),
-                        ('arrow_upward', -1, 'Move up'),
-                        ('arrow_downward', 1, 'Move down'),
-                    ):
-                        ui.button(icon=icon, on_click=lambda x=x, v=v, step=step: v.queue.move(x, step)).props(
-                            'flat dense'
-                        ).tooltip(tip)
-                    ui.button(icon='delete', color='negative', on_click=lambda x=x, v=v: v.queue.remove(x)).props(
-                        'flat dense'
-                    ).tooltip('Remove from the queue')
-            done = sorted(
-                (r for r in v.queue.runs.values() if not r.live), key=lambda r: r.finished or r.started, reverse=True
+    def body(v: QueueView):
+        q = v.queue.jobs
+        with ui.row().classes('w-full items-center justify-end'):
+            ui.number(
+                'At once', value=v.queue.max_jobs, min=1, max=MAX_JOBS, precision=0,
+                on_change=lambda e, v=v: set_max_jobs(v.queue, e.value),
+            ).props('dense outlined').classes('w-24').tooltip(
+                'Jobs of this queue run at once. Each uses its own memory: see Memory above.'
             )
-            with ui.row().classes('w-full items-center mt-2'):
-                ui.label('Recently completed').classes('eyebrow grow')
-                if history:
-                    ui.button('Full history', icon='history', on_click=lambda: ui.navigate.to(history)).props(
-                        'flat dense no-caps'
-                    ).tooltip('Every job that has finished, with its log')
-            if not done:
-                ui.label('Nothing has finished since the UI started.').classes('text-xs text-grey-7')
-            for r in done[:N_RECENT]:
-                with ui.row().classes('w-full items-center no-wrap'):
-                    ui.label(v.label(r)).classes('grow')
-                    ui.badge(r.status, color=STATUS_COLOR.get(r.status, 'negative')).props('rounded')
-                    peak = f', peak {gib(r.peak_rss)}' if r.peak_rss else ''
-                    ui.label(f'{r.elapsed}{peak}, {ago(r.finished or r.started)}').classes('text-xs text-grey-7')
-                    ui.button(icon='visibility', on_click=lambda r=r, v=v: show(v, r)).props('flat dense').tooltip(
-                        'Show'
-                    )
+        live = v.queue.live()
+        ui.label('Running').classes('eyebrow')
+        if not live:
+            ui.label('Nothing running.').classes('text-xs text-grey-7')
+        for r in live:
+            with ui.row().classes('w-full items-center no-wrap'):
+                ui.label(v.label(r)).classes('grow')
+                live_rows.append((r, ui.label().classes('text-xs text-grey-7')))
+                ui.button(icon='visibility', on_click=lambda r=r, v=v: show(v, r)).props('flat dense').tooltip(
+                    'Show log'
+                )
+                ui.button(icon='stop', color='negative', on_click=lambda r=r: cancel_run(r)).props(
+                    'flat dense'
+                ).tooltip('Cancel')
+        with ui.row().classes('w-full items-center mt-2'):
+            ui.label(f'Queued ({len(q)})').classes('eyebrow grow')
+            ui.button('Clear', icon='clear_all', on_click=v.queue.clear).props('flat dense').set_enabled(bool(q))
+        if not q:
+            ui.label(f'The queue is empty. {v.idle}').classes('text-xs text-grey-7')
+        for i, x in enumerate(q):
+            with ui.row().classes('w-full items-center no-wrap'):
+                ui.label(f'{i + 1}.').classes('w-6')
+                with ui.column().classes('grow gap-0'):
+                    ui.label(v.label(x))
+                    ui.label(v.detail(x)).classes('text-xs text-grey-7 font-mono break-all')
+                blocked = v.queue.blocked(x)
+                ui.button(icon='play_arrow', color='positive', on_click=lambda x=x, v=v: v.queue.run_now(x)).props(
+                    'flat dense'
+                ).tooltip(blocked or v.tip).set_enabled(not blocked)
+                for icon, step, tip in (
+                    ('vertical_align_top', -len(q), 'Move to top'),
+                    ('arrow_upward', -1, 'Move up'),
+                    ('arrow_downward', 1, 'Move down'),
+                ):
+                    ui.button(icon=icon, on_click=lambda x=x, v=v, step=step: v.queue.move(x, step)).props(
+                        'flat dense'
+                    ).tooltip(tip)
+                ui.button(icon='delete', color='negative', on_click=lambda x=x, v=v: v.queue.remove(x)).props(
+                    'flat dense'
+                ).tooltip('Remove from the queue')
+        done = sorted(
+            (r for r in v.queue.runs.values() if not r.live), key=lambda r: r.finished or r.started, reverse=True
+        )
+        ui.label('Recently completed').classes('eyebrow mt-2')
+        if not done:
+            ui.label('Nothing has finished since the UI started.').classes('text-xs text-grey-7')
+        for r in done[:N_RECENT]:
+            with ui.row().classes('w-full items-center no-wrap'):
+                ui.label(v.label(r)).classes('grow')
+                ui.badge(r.status, color=STATUS_COLOR.get(r.status, 'negative')).props('rounded')
+                peak = f', peak {gib(r.peak_rss)}' if r.peak_rss else ''
+                ui.label(f'{r.elapsed}{peak}, {ago(r.finished or r.started)}').classes('text-xs text-grey-7')
+                ui.button(icon='visibility', on_click=lambda r=r, v=v: show(v, r)).props('flat dense').tooltip(
+                    'Show'
+                )
 
     def tick():
         now = tuple(
@@ -507,6 +499,7 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
         )
         if now != state[0]:
             state[0] = now
+            live_rows.clear()
             body.refresh()
             n = sum(len(v.queue.jobs) + len(v.queue.live()) for v in views)
             badge.set_text(str(n))
@@ -525,6 +518,12 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
                 mem = ui.label().classes('text-xs text-grey-7').tooltip(
                     'Memory in use, of the container limit if it has one, else of the machine'
                 )
-            body()
+            with ui.tabs().props('dense no-caps align=left').classes('w-full') as tabs:
+                for v in views:
+                    ui.tab(v.title)
+            with ui.tab_panels(tabs, value=views[0].title).classes('w-full'):
+                for v in views:
+                    with ui.tab_panel(v.title).classes('p-0 pt-2'):
+                        body(v)
     ui.timer(0.5, tick)
 

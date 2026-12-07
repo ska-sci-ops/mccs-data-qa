@@ -5,7 +5,8 @@ station), pick a set to see its yaml, and run reports on it (see calsets.py for 
 Delay fit and sensitivity read the runs picked on their cards (Delay fit also has Fit new and Refit all); Delay
 comparison plots every delay fit. Reports wait in a queue shared across sets, managed from the Queue button in the
 header, which also sets how many run at once. Quicklooks go to the front of the queue.
-Every finished job is listed on the Job history page (`jobs/`, job_history.py).
+Every finished job is listed on the Job history page (`jobs/`, job_history.py), which also shows the logs of
+conversions and database updates. Each page's header links to the others.
 
 The Calibration browser page (`sets/`, calibration_browser.py) lists every set in `<db>/calibration_sets.xlsx`,
 converts sets and updates the database.
@@ -153,6 +154,23 @@ def queue_views(show_report, show_tool) -> list[QueueView]:
 
 QUEUE_TIP = 'Running, queued and recently completed reports, conversions and database updates'
 
+# The UI's pages, {URL relative to the report page: (button text, icon, tooltip)}
+PAGES = {
+    '': ('Reports', 'article', 'Run reports on the calibration sets'),
+    'sets/': ('Calibration browser', 'table_view', 'Browse, convert and update the calibration sets'),
+    'jobs/': ('Job history', 'history', 'Every finished job, and the logs of conversions and database updates'),
+}
+
+
+def page_links(here: str):
+    """Header buttons to every page but this one; here is this page's key in PAGES."""
+    up = '../' * here.count('/')
+    for path, (text, icon, tip) in PAGES.items():
+        if path != here:
+            ui.button(text, icon=icon, on_click=lambda p=up + path: ui.navigate.to(p)).props(
+                'flat no-caps color=white'
+            ).tooltip(tip)
+
 
 def task_of(d: Path) -> str:
     """Report name of a run folder: 'holo_suncal' for a Sun holography run, else its folder under reports/."""
@@ -181,7 +199,6 @@ class CalibrationPage(ReportPage):
     no_item_text = 'Select a calibration set from the folder panel.'
     no_tasks_text = 'Select a calibration set to run reports on it.'
     queue_tip = QUEUE_TIP
-    history_url = 'jobs/'
     labels = CHOICE_LABELS
     only_when = ONLY_WHEN
 
@@ -285,8 +302,9 @@ class CalibrationPage(ReportPage):
         return calsets.cal_warning(item, values)
 
     def pick_options(self, item: Path, task: Task) -> list[str]:
-        # Finished calibration runs, newest first, then those going or queued
-        options = list(dict.fromkeys(x.name for x in cal_runs(item) + cal_runs_coming(item)))
+        # Finished calibration runs, newest first, then those going or queued; delay fit leaves out failed ones
+        runs = calsets.fit_runs(item) if task.name == 'delay_fit' else cal_runs(item) + cal_runs_coming(item)
+        options = list(dict.fromkeys(x.name for x in runs))
         if task.name in DELAY_CAL:
             options += [f'delay_fit/{x.name}' for x in delay_fit_runs(item)]
         return options
@@ -328,12 +346,10 @@ class CalibrationPage(ReportPage):
             self.qa_menu(r.dir, choices)
 
     def header_buttons(self):
-        ui.button('Calibration browser', icon='table_view', on_click=lambda: ui.navigate.to('sets/')).props(
-            'flat no-caps color=white'
-        ).tooltip('Browse, convert and update the calibration sets')
+        page_links('')
 
     def queue_views(self) -> list[QueueView]:
-        return queue_views(self.show, lambda r: (STATE.update(show_tool=r), ui.navigate.to('sets/')))
+        return queue_views(self.show, lambda r: (STATE.update(show_tool=r), ui.navigate.to('jobs/')))
 
     def tick_extra(self):
         if 'calibration' in self.cards and self.cal_list_state(self.item) != self.view.get('cal_list'):
