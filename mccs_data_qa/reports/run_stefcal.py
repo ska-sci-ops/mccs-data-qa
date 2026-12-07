@@ -132,8 +132,13 @@ def _calibrate_sweep(
     aa.set_task_verbosity('silent')
     cal_path = os.path.join(outdir, f'{aa.name}.cal')
     if reuse and os.path.exists(cal_path):
-        logger.info(f'{aa.name}: using existing {cal_path}')
-        return cal_path
+        # Kept only if it has the sweep's channels: not if made from other channels, or by the resume bug that
+        # repeated the first channel's solution across the band
+        f = read_cal(cal_path).gains.frequency.values
+        if f.shape == aa.f.shape and np.allclose(f, aa.f.to_value('Hz')):
+            logger.info(f'{aa.name}: using existing {cal_path}')
+            return cal_path
+        logger.warning(f'{aa.name}: {cal_path} does not have the sweep\'s channels, calibrating again')
     # Each solved channel is saved here until the cal file is written, so a killed run can resume
     partial = Path(outdir) / f'.{aa.name}.partial'
     if reuse and partial.exists():
@@ -152,7 +157,7 @@ def _calibrate_sweep(
         dgs, suns, mccs = [], [], []
 
         def cal_channel(aa):
-            f_hz = np.ravel(aa.f.to_value('Hz'))[0]  # The selected channel
+            f_hz = aa.f[aa.idx['f']].to_value('Hz')  # The selected channel; aa.f is the whole sweep
             cal, dg = _checkpoint(
                 partial / f'{f_hz:.0f}.pkl',
                 lambda: calibrate_channel(

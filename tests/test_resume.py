@@ -1,6 +1,7 @@
 """test_resume: a calibration killed part-way resumes from the channels it solved (run_stefcal.py), and the UI
 saves the jobs it interrupts and queues them again (ui/jobs.py, ui/calsets.py)."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,17 +26,26 @@ def stefcal(monkeypatch):
         if state['solves'] + 1 == state['kill']:
             raise KeyboardInterrupt
         state['solves'] += 1
-        return SimpleNamespace(provenance={}, f=aa.f), 0.1
+        return SimpleNamespace(provenance={}, f=aa.f[aa.idx['f']].to_value('Hz')), 0.1
 
     def iterate_channels_cal(aa, channels, fn):
-        return SimpleNamespace(provenance={}, cals=[fn(SimpleNamespace(f=f)) for f in aa.f])
+        # As ApertureArray does: aa.f stays the whole sweep, the channel is selected by aa.idx
+        cals = []
+        for i in range(len(aa.f)):
+            aa.idx['f'] = i
+            cals.append(fn(aa))
+        return SimpleNamespace(provenance={}, cals=cals)
 
     def write_cal(cal, path):
-        Path(path).write_text(str(len(cal.cals)))
+        Path(path).write_text(json.dumps([c.f for c in cal.cals]))
+
+    def read_cal(path):
+        return SimpleNamespace(gains=SimpleNamespace(frequency=SimpleNamespace(values=np.array(json.loads(Path(path).read_text())))))
 
     aa = SimpleNamespace(
         name='s8-1',
         f=np.linspace(50, 54, N_CHANNELS) * u.MHz,
+        idx={'f': 0},
         set_task_verbosity=lambda v: None,
         calibration=SimpleNamespace(flagging=SimpleNamespace(channel_flags=None)),
     )
@@ -46,11 +56,12 @@ def stefcal(monkeypatch):
     monkeypatch.setattr(rs, '_flagged_channels', lambda aa: np.zeros(N_CHANNELS, bool))
     monkeypatch.setattr(rs, 'calibrate_sweep', lambda aa, calibrate, flag_freqs: calibrate(aa, None))
     monkeypatch.setattr(rs, 'write_cal', write_cal)
-    return rs, state
+    monkeypatch.setattr(rs, 'read_cal', read_cal)
+    return rs, state, aa
 
 
 def test_killed_calibration_resumes_from_solved_channels(stefcal, tmp_path):
-    rs, state = stefcal
+    rs, state, aa = stefcal
     cal_path = tmp_path / 's8-1.cal'
     partial = tmp_path / '.s8-1.partial'
 
@@ -65,19 +76,31 @@ def test_killed_calibration_resumes_from_solved_channels(stefcal, tmp_path):
     state['kill'] = None
     rs._calibrate_sweep('s8-1.uvx', str(tmp_path), cal_model='sky', reuse=True)
     assert state['solves'] == N_CHANNELS  # Only the 3 left were solved
-    assert cal_path.read_text() == str(N_CHANNELS)
+    assert json.loads(cal_path.read_text()) == aa.f.to_value('Hz').tolist()  # Each channel its own solution
     assert not partial.exists()
     assert not list(tmp_path.glob('*.tmp'))
 
 
 def test_fresh_run_ignores_old_checkpoints(stefcal, tmp_path):
-    rs, state = stefcal
+    rs, state, aa = stefcal
     state['kill'] = 3
     with pytest.raises(KeyboardInterrupt):
         rs._calibrate_sweep('s8-1.uvx', str(tmp_path), cal_model='sky')
     state['kill'], state['solves'] = None, 0
     rs._calibrate_sweep('s8-1.uvx', str(tmp_path), cal_model='sky')
     assert state['solves'] == N_CHANNELS
+
+
+def test_reuse_recalibrates_a_cal_without_the_sweeps_channels(stefcal, tmp_path):
+    """A cal written with every channel the first's (the old checkpoint bug) is solved again, not kept."""
+    rs, state, aa = stefcal
+    cal_path = tmp_path / 's8-1.cal'
+    cal_path.write_text(json.dumps([aa.f[0].to_value('Hz')] * N_CHANNELS))
+    rs._calibrate_sweep('s8-1.uvx', str(tmp_path), cal_model='sky', reuse=True)
+    assert state['solves'] == N_CHANNELS
+    state['solves'] = 0
+    rs._calibrate_sweep('s8-1.uvx', str(tmp_path), cal_model='sky', reuse=True)
+    assert state['solves'] == 0  # Now it has them, kept
 
 
 @pytest.fixture
