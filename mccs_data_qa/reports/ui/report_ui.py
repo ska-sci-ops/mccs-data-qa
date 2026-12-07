@@ -440,7 +440,16 @@ class CalibrationPage(ReportPage):
             keys = ['station_id', 'observation_id', 'status', 'file']
             cols = [{'name': k, 'label': k, 'field': k, 'align': 'left'} for k in keys]
             rows = [{k: str(f.get(k, '')) for k in keys} for f in files]
-            search_table(cols, rows)
+            cols.append({'name': 'download', 'label': '', 'field': 'file'})
+            t = search_table(cols, rows)
+            t.add_slot('body-cell-download', '''
+                <q-td :props="props">
+                    <q-btn flat dense round size="sm" icon="download" @click="$parent.$emit('download', props.row.file)">
+                        <q-tooltip>Download this file</q-tooltip>
+                    </q-btn>
+                </q-td>
+            ''')
+            t.on('download', lambda e: self.download_file(Path(e.args)))
         # Checked again on click and after the confirmation, as runs start and finish meanwhile
         root = STATE['root']
         outside = '' if root.resolve() in s.resolve().parents else f'Only sets inside {root} can be deleted.'
@@ -451,6 +460,14 @@ class CalibrationPage(ReportPage):
             b = ui.button('Delete set', icon='delete_forever', color='negative', on_click=lambda: self.ask_delete_set(s))
             b.props('unelevated no-caps').set_enabled(not outside)
             b.tooltip(outside or 'Delete the whole set folder: data, reports and QA marks')
+
+    @staticmethod
+    def download_file(f: Path):
+        """Send one file of the set's file list to the browser, if it is still on disk."""
+        if f.is_file():
+            ui.download.file(f)
+        else:
+            ui.notify(f'{f} is not on disk', type='warning')
 
     def qa_menu(self, d: Path, choices: tuple):
         """Button showing the run's QA mark, with a popup of station marks, in the Report tab."""
