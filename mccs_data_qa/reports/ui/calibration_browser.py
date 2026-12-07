@@ -116,7 +116,10 @@ async def sets_page():
             ui.notify(f'Reloaded {len(rows)} calibration sets')
 
     def workbook_text() -> str:
-        return f'{xlsx.name}, updated {ago(view["mtime"])}' if view['mtime'] else f'No {xlsx}'
+        if view['mtime']:
+            return f'{xlsx.name}, updated {ago(view["mtime"])}'
+        # mtime is only set once reload_if_new() has read the workbook
+        return f'{xlsx.name}, loading…' if xlsx.exists() else f'No {xlsx}'
 
     def open_in_reports(d: Path):
         STATE['dir'], STATE['set'] = d.parent, d

@@ -302,12 +302,21 @@ def report_dir(setdir: Path, name: str) -> Path:
 
 
 def run_dir(setdir: Path, name: str, values: dict | None = None) -> Path:
+def form_min_baseline(values: dict) -> float:
+    """The form's StefCal baseline cut, ignoring a value left in the field after --cal-model changed to one
+    that hides it."""
+    from mccs_data_qa.reports.report import resolve_min_baseline
+
+    hidden = 'min_baseline' in hidden_dests(values, ONLY_WHEN)
+    return resolve_min_baseline(values['cal_model'], None if hidden else values.get('min_baseline'))
+
+
     """Folder of a run of a report: `reports/calibration/<run>` for a calibration, else `reports/<name>`.
 
     A stefcal run is named from its form values; without them, this is the calibration folder.
     """
     # Imported with the scripts, after startup
-    from mccs_data_qa.reports.report import cal_variant, holo_run, resolve_min_baseline
+    from mccs_data_qa.reports.report import cal_variant, holo_run
 
     if name == 'holo_suncal':
         return report_dir(setdir, name) / holo_run((values or {}).get('eep'))
@@ -319,7 +328,7 @@ def run_dir(setdir: Path, name: str, values: dict | None = None) -> Path:
             values['sky_model'],
             values['nside'],
             values.get('mccs_eep', 'regular'),
-            resolve_min_baseline(values['cal_model'], values.get('min_baseline')),
+            form_min_baseline(values),
         )
         return report_dir(setdir, name) / run
     return report_dir(setdir, name)
@@ -591,7 +600,7 @@ def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
     if name in DAY_ONLY and is_daytime(setdir) is False:
         return 'Night-time data: needs the Sun up.'
     if values and 'cal_model' in values:
-        from mccs_data_qa.reports.report import SUN_ONLY_MODELS, cal_args_problem, resolve_min_baseline
+        from mccs_data_qa.reports.report import SUN_ONLY_MODELS, cal_args_problem
 
         if values['cal_model'] in SUN_ONLY_MODELS and is_daytime(setdir) is False:
             return 'Night-time data: a Sun-only cal needs the Sun up.'
@@ -600,7 +609,7 @@ def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
             values['leakage'],
             values['beam'],
             values.get('mccs_eep', 'regular'),
-            resolve_min_baseline(values['cal_model'], values.get('min_baseline')),
+            form_min_baseline(values),
         )
     return ''
 
