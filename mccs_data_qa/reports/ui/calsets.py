@@ -5,8 +5,9 @@ to `<set>/reports/<name>/`, along with its log. Each calibration run (a stefcal 
 holography) goes in its own folder `<set>/reports/calibration/<run>/`, with the `{station}.cal` files that the
 delay fit and sensitivity reports read; `reports/calibration/index.html` compares the runs.
 
-Reports run one at a time from REPORTS, a queue shared across sets; quicklooks go to its front, and reports that
-read calibration runs wait for them. Conversions and database updates run from TOOLS, one at a time, alongside.
+Reports run from REPORTS, a queue shared across sets, as many at once as its Queue menu setting allows; quicklooks go
+to its front, and reports that read calibration runs wait for them. Conversions and database updates run from TOOLS,
+alongside, with their own setting.
 Also here: QA marks of sets, runs and stations, set tags, deleting and importing, and the rows of the
 Calibration browser's grid, read from `<db>/calibration_sets.xlsx`.
 """
@@ -271,9 +272,9 @@ def _after_run(r: Run):
         auto_station_qa(r.dir)
 
 
-# Reports, one at a time, shared across sets; conversions and database updates, one at a time, alongside
-REPORTS = JobQueue(ready=cal_ready, blocked=run_now_blocked, on_finished=_after_run)
-TOOLS = JobQueue()
+# Reports, shared across sets; conversions and database updates, alongside. Each runs max_jobs at once
+REPORTS = JobQueue('reports', ready=cal_ready, blocked=run_now_blocked, on_finished=_after_run)
+TOOLS = JobQueue('tools')
 
 
 
@@ -301,7 +302,6 @@ def report_dir(setdir: Path, name: str) -> Path:
     return setdir / 'reports' / ('calibration' if name in CALIBRATION else name)
 
 
-def run_dir(setdir: Path, name: str, values: dict | None = None) -> Path:
 def form_min_baseline(values: dict) -> float:
     """The form's StefCal baseline cut, ignoring a value left in the field after --cal-model changed to one
     that hides it."""
@@ -311,6 +311,7 @@ def form_min_baseline(values: dict) -> float:
     return resolve_min_baseline(values['cal_model'], None if hidden else values.get('min_baseline'))
 
 
+def run_dir(setdir: Path, name: str, values: dict | None = None) -> Path:
     """Folder of a run of a report: `reports/calibration/<run>` for a calibration, else `reports/<name>`.
 
     A stefcal run is named from its form values; without them, this is the calibration folder.

@@ -1,7 +1,11 @@
-"""jobs: Run scripts as subprocesses from a UI, one at a time per queue, streaming their output.
+"""jobs: Run scripts as subprocesses from a UI, up to max_jobs at a time per queue, streaming their output.
 
 A Job waits in a JobQueue; when the queue starts it, it becomes a Run, which streams the script's output into
-memory (the last LOG_TAIL lines) and `<run folder>/run.log`, and records its outcome in `run.json`.
+memory (the last LOG_TAIL lines) and `<run folder>/run.log`, and records its outcome in `run.json` and, once it
+finishes, as a line of the HISTORY file.
+
+Usage, to add the runs from before the history file existed (once; runs already in it are skipped):
+    python -m mccs_data_qa.reports.ui.jobs --backfill ROOT
 """
 
 import asyncio
@@ -30,6 +34,8 @@ from mccs_data_qa.reports.ui.disk import disk_cache, write_json
 ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 LOG_TAIL = 3000  # Lines of a run's log kept and shown; the whole log is in its run.log
 PACKAGE = 'mccs_data_qa.reports'  # Where a script given by its bare name lives
+HISTORY_NAME = '.job_history.jsonl'  # Name of the history file, in the folder of calibration sets
+HISTORY: Path | None = None  # Every finished run, a JSON line each; set by the UI. None: not recorded
 
 
 def ago(t: float) -> str:
@@ -111,9 +117,9 @@ class Run:
         path = self.dir / 'index.html'
         return path if path.exists() else None
 
-    def save(self):
-        """Write run.json."""
-        meta = {
+    def meta(self) -> dict:
+        """The fields of run.json, and of the run's history record."""
+        return {
             'script': self.script,
             'argv': self.argv,
             'started': self.started,
@@ -122,7 +128,10 @@ class Run:
             'finished': self.finished,
             'peak_rss': self.peak_rss,
         }
-        write_json(self.dir / 'run.json', meta)
+
+    def save(self):
+        """Write run.json."""
+        write_json(self.dir / 'run.json', self.meta())
 
     @classmethod
     def load(cls, path: Path, with_log: bool = True) -> 'Run | None':
@@ -175,20 +184,24 @@ QUEUES: list['JobQueue'] = []  # Every queue, so stop_all() reaches their runs
 
 
 class JobQueue:
-    """Jobs waiting to run, started one at a time, and the runs started since the UI started, by run folder.
+    """Jobs waiting to run, started up to max_jobs at a time, and the runs started since the UI started, by run folder.
 
     Args:
-        ready: Whether a job can start now, besides no run of this queue being live. (default: always)
-        blocked: Why a job can't start alongside the live runs (run_now()), or ''. (default: never blocked)
+        name: Key of the queue's settings, e.g. its max_jobs in the UI's storage.
+        ready: Whether a job can start now, besides a free slot. (default: always)
+        blocked: Why a job can't start alongside the live runs, or ''. (default: never blocked)
         on_finished: Called with each run that finishes, before the next job starts. Errors are logged.
     """
 
     def __init__(
         self,
+        name: str,
         ready: Callable[[Job], bool] = lambda job: True,
         blocked: Callable[[Job], str] = lambda job: '',
         on_finished: Callable[[Run], None] | None = None,
     ):
+        self.name = name
+        self.max_jobs = 1  # Runs live at once, besides those started with run_now()
         self.jobs: list[Job] = []  # Not started yet; in memory, so lost if the UI restarts
         self.runs: dict[Path, Run] = {}
         self.ready, self.blocked, self.on_finished = ready, blocked, on_finished
@@ -226,17 +239,18 @@ class JobQueue:
         r = self.runs.get(job.dir)
         return r if r and r.live else None
 
+    def can_start(self, job: Job) -> bool:
+        """Whether the queue would start a job now: a slot is free, it is ready, and it clashes with no live run."""
+        return len(self.live()) < self.max_jobs and self.ready(job) and not self.blocked(job)
+
     def start(self):
-        """Start the first queued job that can start now, if no run is live."""
-        if self.running():
-            return
-        job = next((j for j in self.jobs if self.ready(j)), None)
-        if job:
+        """Start queued jobs, first first, while there are free slots and jobs that can start."""
+        while job := next((j for j in self.jobs if self.can_start(j)), None):
             self.jobs.remove(job)
             self._start(job)
 
     def run_now(self, job: Job):
-        """Start a queued job straight away, alongside any running; the queue waits for all of them to finish."""
+        """Start a queued job straight away, even with no free slot; the queue then waits for one."""
         if job in self.jobs and not self.blocked(job):
             self.jobs.remove(job)
             self._start(job)
@@ -364,6 +378,7 @@ async def execute(r: Run, on_finished: Callable[[Run], None] | None, then: Calla
         r.finished = time.time()
         r.live = False
         r.save()
+        record(r)
         if not shutdown:
             if on_finished:
                 try:
@@ -396,8 +411,68 @@ async def cancel_run(r: Run):
     _kill_group(r, signal.SIGKILL)
 
 
+def record(r: Run, path: Path | None = None):
+    """Append a finished run to the history file (HISTORY by default). A failed write is logged, not raised."""
+    path = path or HISTORY
+    if path is None:
+        return
+    try:
+        with open(path, 'a') as f:
+            f.write(json.dumps({'dir': str(r.dir), **r.meta()}) + '\n')
+    except OSError as err:
+        logger.warning(f'Cannot record {r.dir} in {path}: {err!r}')
+
+
+def read_history(path: Path) -> list[dict]:
+    """The runs in a history file, newest first; [] if it doesn't exist. Unreadable lines are skipped."""
+    if not path.exists():
+        return []
+    out = []
+    with open(path, errors='replace') as f:
+        for line in f:
+            with contextlib.suppress(ValueError):
+                rec = json.loads(line)
+                if isinstance(rec, dict) and {'dir', 'script', 'started'} <= rec.keys():
+                    out.append(rec)
+    return sorted(out, key=lambda rec: rec.get('finished') or rec['started'], reverse=True)
+
+
+def history_run(rec: dict) -> Run:
+    """A history record as a (finished) Run, without its log."""
+    return Run(
+        Path(rec['dir']), rec['script'], rec.get('argv', []), rec['started'],
+        returncode=rec.get('returncode'), cancelled=rec.get('cancelled', False),
+        finished=rec.get('finished'), peak_rss=rec.get('peak_rss', 0),
+    )
+
+
+def backfill(root: Path, path: Path) -> int:
+    """Add the runs in root's sets (and its database update) to a history file, skipping those already in it.
+
+    Only the last run of each folder is on disk: a re-run overwrites run.json. Returns the number added.
+    """
+    seen = {(rec['dir'], rec['started']) for rec in read_history(path)}
+    found = [*root.glob('*/reports/**/run.json'), root / '.update_db' / 'run.json']
+    runs = [r for p in found if p.exists() and (r := Run.load(p.parent, with_log=False))]
+    new = sorted((r for r in runs if (str(r.dir), r.started) not in seen), key=lambda r: r.finished or r.started)
+    for r in new:
+        record(r, path)
+    return len(new)
+
+
 def stop_all():
     """Kill every live run, as the UI shuts down."""
     for q in QUEUES:
         for r in q.live():
             _kill_group(r, signal.SIGKILL)
+
+
+if __name__ == '__main__':
+    import argparse
+
+    cli = argparse.ArgumentParser(description='Add the runs from before the job history existed to it.')
+    cli.add_argument('--backfill', type=Path, required=True, metavar='ROOT', help='Folder of calibration sets (--root)')
+    root = cli.parse_args().backfill.expanduser().resolve()
+    path = root / HISTORY_NAME
+    n = backfill(root, path)
+    print(f'Added {n} run{"s" * (n != 1)} to {path}')

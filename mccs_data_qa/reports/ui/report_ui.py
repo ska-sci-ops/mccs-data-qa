@@ -2,8 +2,9 @@
 
 Browse to a folder of calibration sets (subfolders holding `calibration_set.yaml` and one UVX sweep per
 station), pick a set to see its yaml, and run reports on it (see calsets.py for where they go and what they need).
-Delay fit and sensitivity read the runs picked on their cards. Runs one report at a time; others wait in a queue
-shared across sets, managed from the Queue button in the header. Quicklooks go to the front of the queue.
+Delay fit and sensitivity read the runs picked on their cards. Reports wait in a queue shared across sets, managed
+from the Queue button in the header, which also sets how many run at once. Quicklooks go to the front of the queue.
+Every finished job is listed on the Job history page (`jobs/`, job_history.py).
 
 The Calibration browser page (`sets/`, calibration_browser.py) lists every set in `<db>/calibration_sets.xlsx`,
 converts sets and updates the database.
@@ -83,12 +84,14 @@ from mccs_data_qa.reports.ui.calsets import (
     tool_label,
 )
 from mccs_data_qa.reports.ui.disk import read_json
-from mccs_data_qa.reports.ui.jobs import Job, Run, ago, module_of, stop_all
+from mccs_data_qa.reports.ui import jobs
+from mccs_data_qa.reports.ui.jobs import QUEUES, Job, Run, ago, module_of, stop_all
 from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, Task
 from mccs_data_qa.reports.ui.ui_kit import (
     STATUS_COLOR,
     QueueView,
     confirm,
+    load_max_jobs,
     mark_color,
     mark_row,
     search_table,
@@ -137,7 +140,7 @@ def queue_views(show_report, show_tool) -> list[QueueView]:
     return [
         QueueView(
             REPORTS, 'Reports', lambda x: run_label(x.dir), show_report, detail=job_detail,
-            tip='Run now, alongside the running report', idle='Reports started while another runs are queued here.',
+            tip='Run now, without waiting for a free slot', idle='Reports started while another runs are queued here.',
         ),
         QueueView(
             TOOLS, 'Conversions & database', tool_label, show_tool,
@@ -176,6 +179,7 @@ class CalibrationPage(ReportPage):
     no_item_text = 'Select a calibration set from the folder panel.'
     no_tasks_text = 'Select a calibration set to run reports on it.'
     queue_tip = QUEUE_TIP
+    history_url = 'jobs/'
     labels = CHOICE_LABELS
     only_when = ONLY_WHEN
 
@@ -664,11 +668,12 @@ def folder_columns() -> list[dict]:
 
 
 app.on_startup(preload_parsers)
+app.on_startup(lambda: load_max_jobs(QUEUES))
 app.on_shutdown(stop_all)
 
 
 def main():
-    from mccs_data_qa.reports.ui import calibration_browser  # noqa: F401  Registers the sets/ page; it imports this module
+    from mccs_data_qa.reports.ui import calibration_browser, job_history  # noqa: F401  Register the sets/ and jobs/ pages; they import this module
 
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument(
@@ -682,6 +687,7 @@ def main():
     opts = cli.parse_known_args()[0]
     STATE['dir'] = STATE['root'] = opts.root.expanduser().resolve()
     STATE['db'], STATE['daq_dir'] = opts.db.expanduser().resolve(), opts.daq_dir.expanduser()
+    jobs.HISTORY = STATE['root'] / jobs.HISTORY_NAME
     if hub := os.environ.get('JUPYTERHUB_SERVICE_PREFIX'):
         print(f'In JupyterHub, open {hub}proxy/{opts.port}/ (needs jupyter-server-proxy)', flush=True)
     # 127.0.0.1, as the default 0.0.0.0 would expose a no-login launcher of arbitrary report jobs

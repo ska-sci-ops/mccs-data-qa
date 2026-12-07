@@ -1,8 +1,8 @@
 """calibration_browser.py: The Calibration browser page (`sets/`) of the report UI.
 
 Lists every set in `<db>/calibration_sets.xlsx`, converts a set into `--root` with mccs-convert-set, and updates
-the database (mccs-spider, then mccs-analyse). These run in their own queue (calsets.TOOLS), one at a time,
-alongside the reports. Registered by report_ui.main(); the grid columns are report_ui.set_columns().
+the database (mccs-spider, then mccs-analyse). These run in their own queue (calsets.TOOLS), alongside the
+reports. Registered by report_ui.main(); the grid columns are report_ui.set_columns().
 """
 
 import json
@@ -263,6 +263,7 @@ async def sets_page():
                 lambda r: log.show(r),
             ),
             QUEUE_TIP,
+            '../jobs/',
         )
         reviewer_chip()
 
@@ -350,7 +351,7 @@ async def sets_page():
             with ui.card().props('flat bordered').classes('w-1/2'):
                 ui.label('Job log').classes('eyebrow')
                 ui.label(
-                    'Pick a conversion or database update from Queue. They run one at a time, alongside the reports.'
+                    'Pick a conversion or database update from Queue. They run alongside the reports.'
                 ).classes('text-xs text-grey-7')
                 job_title = ui.label('No job selected').classes('text-subtitle1 mt-2')
                 log = LogView('40vh')

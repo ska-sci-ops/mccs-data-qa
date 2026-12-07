@@ -33,6 +33,7 @@ KIT_CSS, KIT_JS = HERE / 'ui_kit.css', HERE / 'ui_kit.js'
 # Status: badge colour
 STATUS_COLOR = {'done': 'positive', 'running': 'primary', 'queued': 'orange', 'cancelled': 'grey'}
 N_RECENT = 20  # Finished runs listed in the Queue menu
+MAX_JOBS = 8  # Most a queue's jobs-at-once box allows
 # AG Grid options shared by the pages' grids
 GRID_OPTIONS = {
     'defaultColDef': {'sortable': True, 'resizable': True, 'suppressHeaderMenuButton': True},
@@ -391,13 +392,33 @@ class QueueView:
     label: Callable
     show: Callable[[Run], None]
     detail: Callable[[Job], str] = lambda job: shlex.join(job.argv)
-    tip: str = 'Run now, alongside the running job'  # Of the run-now button
+    tip: str = 'Run now, without waiting for a free slot'  # Of the run-now button
     idle: str = ''  # Under an empty queue
 
 
-def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recently completed jobs'):
-    """Header Queue button, the same on every page: per queue, running, queued and recently completed jobs, with
-    a badge counting those running or queued."""
+def max_jobs_key(queue: JobQueue) -> str:
+    """Key of a queue's jobs-at-once setting in app.storage.general."""
+    return f'max_jobs.{queue.name}'
+
+
+def load_max_jobs(queues: list[JobQueue]):
+    """Set the queues' jobs at once to those saved from the Queue menu, as the UI starts."""
+    for q in queues:
+        q.max_jobs = app.storage.general.get(max_jobs_key(q), q.max_jobs)
+
+
+def set_max_jobs(queue: JobQueue, n):
+    """Set and save a queue's jobs at once, then start whatever now fits."""
+    if n is None:  # Box cleared mid-edit
+        return
+    queue.max_jobs = app.storage.general[max_jobs_key(queue)] = min(max(int(n), 1), MAX_JOBS)
+    queue.start()
+
+
+def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recently completed jobs', history: str = ''):
+    """Header Queue button, the same on every page: per queue, its jobs at once, then running, queued and recently
+    completed jobs, with a badge counting those running or queued. history: URL of the job history page, if any,
+    relative to the page."""
     live_rows = []  # (run, label) of each running job, updated by tick()
     state = [None]
 
@@ -410,7 +431,14 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
         live_rows.clear()
         for k, v in enumerate(views):
             q = v.queue.jobs
-            ui.label(v.title).classes('text-subtitle1' + ' mt-6' * (k > 0))
+            with ui.row().classes('w-full items-center' + ' mt-6' * (k > 0)):
+                ui.label(v.title).classes('text-subtitle1 grow')
+                ui.number(
+                    'At once', value=v.queue.max_jobs, min=1, max=MAX_JOBS, precision=0,
+                    on_change=lambda e, v=v: set_max_jobs(v.queue, e.value),
+                ).props('dense outlined').classes('w-24').tooltip(
+                    'Jobs of this queue run at once. Each uses its own memory: see Memory above.'
+                )
             live = v.queue.live()
             ui.label('Running').classes('eyebrow')
             if not live:
@@ -454,7 +482,12 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
             done = sorted(
                 (r for r in v.queue.runs.values() if not r.live), key=lambda r: r.finished or r.started, reverse=True
             )
-            ui.label('Recently completed').classes('eyebrow mt-2')
+            with ui.row().classes('w-full items-center mt-2'):
+                ui.label('Recently completed').classes('eyebrow grow')
+                if history:
+                    ui.button('Full history', icon='history', on_click=lambda: ui.navigate.to(history)).props(
+                        'flat dense no-caps'
+                    ).tooltip('Every job that has finished, with its log')
             if not done:
                 ui.label('Nothing has finished since the UI started.').classes('text-xs text-grey-7')
             for r in done[:N_RECENT]:
@@ -469,7 +502,8 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
 
     def tick():
         now = tuple(
-            (tuple(map(id, v.queue.jobs)), tuple((id(r), r.status) for r in v.queue.runs.values())) for v in views
+            (v.queue.max_jobs, tuple(map(id, v.queue.jobs)), tuple((id(r), r.status) for r in v.queue.runs.values()))
+            for v in views
         )
         if now != state[0]:
             state[0] = now

@@ -96,6 +96,7 @@ class ReportPage:
     no_item_text = 'Select an item from the folder panel.'
     no_tasks_text = 'Select an item to run reports on it.'
     queue_tip = 'Running, queued and recently completed jobs'  # Of the Queue menu button
+    history_url = ''  # Job history page, relative to this page; '' for none
     labels: dict = {}  # Select labels of the forms, {dest: {choice: label}}
     only_when: dict = {}  # Form fields that apply only for some values of another (argparse_form.hidden_dests())
 
@@ -270,7 +271,7 @@ class ReportPage:
             brand(self.title)
             self.item_title = ui.label().classes('text-subtitle1 opacity-80')
             ui.space()
-            queue_menu(self.queue_views(), self.queue_tip)
+            queue_menu(self.queue_views(), self.queue_tip, self.history_url)
             self.header_buttons()
             reviewer_chip()
         columns = self.table_columns()
@@ -597,7 +598,7 @@ class ReportPage:
         if c['pick']:
             self.update_pick(item, task, c['pick'])
         picked = self.picked(item, c)
-        start_now = self.queue.running() is None and self.queue.ready(self.make_job(item, task, [], d, picked))
+        start_now = self.queue.can_start(self.make_job(item, task, [], d, picked))
         # A batch checks each item itself, so it needs only the options and picked runs
         batch_ok = (
             task.module in PARSERS

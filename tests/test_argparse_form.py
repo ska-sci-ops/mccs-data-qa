@@ -585,6 +585,53 @@ def test_report_ui_run_tool_now(tmp_path, monkeypatch):
     assert run(b).live
 
 
+def test_job_queue_max_jobs(tmp_path, monkeypatch):
+    """max_jobs jobs run at once; a job blocked by a live run waits even with a slot free."""
+    pytest.importorskip('nicegui')
+    from mccs_data_qa.reports.ui import jobs
+
+    monkeypatch.setattr(jobs.background_tasks, 'create', lambda coro: coro.close())
+    monkeypatch.setattr(jobs, 'QUEUES', [])
+    clash = {tmp_path / 'b'}  # b can't run alongside a
+    q = jobs.JobQueue('t', blocked=lambda j: 'clash' if j.dir in clash and q.runs.get(tmp_path / 'a') else '')
+    q.max_jobs = 3
+    a, b, c, d = (jobs.Job(tmp_path / n, 'x.y', []) for n in 'abcd')
+    for j in (a, b, c, d):
+        q.add(j)
+    run = lambda j: q.runs.get(j.dir)  # noqa: E731
+    assert run(a).live and run(c).live and run(d).live and q.jobs == [b]
+    run(c).live = False
+    q.start()
+    assert q.jobs == [b]  # A free slot, but a still runs
+    del q.runs[a.dir]
+    q.start()
+    assert run(b).live and q.jobs == []
+    q.max_jobs = 1
+    q.add(e := jobs.Job(tmp_path / 'e', 'x.y', []))
+    assert q.jobs == [e] and not q.can_start(e)
+
+
+def test_job_history(tmp_path, monkeypatch):
+    """Finished runs are appended to the history, newest first; backfill adds runs on disk only once."""
+    pytest.importorskip('nicegui')
+    from mccs_data_qa.reports.ui import jobs
+
+    path = tmp_path / jobs.HISTORY_NAME
+    old = jobs.Run(tmp_path / 's' / 'reports' / 'quicklook', 'quicklook', ['--x'], 1.0, returncode=0, finished=2.0)
+    old.dir.mkdir(parents=True)
+    old.save()
+    assert jobs.backfill(tmp_path, path) == 1
+    assert jobs.backfill(tmp_path, path) == 0
+    new = jobs.Run(tmp_path / 'u', 'x.y', [], 5.0, returncode=1, finished=6.0)
+    monkeypatch.setattr(jobs, 'HISTORY', path)
+    jobs.record(new)
+    with open(path, 'a') as f:
+        f.write('not json\n')
+    hist = jobs.read_history(path)
+    assert [h['dir'] for h in hist] == [str(new.dir), str(old.dir)]
+    assert jobs.history_run(hist[0]).status == 'failed (1)' and jobs.history_run(hist[1]).argv == ['--x']
+
+
 def test_form_argv_drops_hidden_cal_options():
     """Options hidden for the --cal-model are not passed, so --beam and --mccs-eep never appear together."""
     pytest.importorskip('nicegui')
