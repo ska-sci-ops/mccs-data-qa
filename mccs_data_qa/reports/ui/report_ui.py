@@ -357,7 +357,7 @@ class CalibrationPage(ReportPage):
     def form_error(self, item: Path, task: Task, argv: list[str], picked: list[Path]) -> str:
         return calsets.form_error(item, task.name, argv, picked)
 
-    def batch_state(self, item: Path, task: Task, values: dict, names: list[str]) -> tuple[str, bool]:
+    def batch_state(self, item: Path, task: Task, values: dict, names: list[str]) -> tuple[str, bool, str]:
         return calsets.batch_state(item, task.name, values, names)
 
     def label(self, d: Path) -> str:

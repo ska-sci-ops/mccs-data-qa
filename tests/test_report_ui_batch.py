@@ -39,23 +39,23 @@ def test_batch_state(ui, tmp_path):
     c = make_set(ui, tmp_path, 'c')
     night = make_set(ui, tmp_path, 'night', day='Night')
 
-    assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('', False)
-    assert ui.batch_state(a, 'delay_fit', {}, []) == ('No calibration run picked.', False)
-    assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('No calibration run run1.', False)
+    assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('', False, '')
+    assert ui.batch_state(a, 'delay_fit', {}, []) == ('No calibration run picked.', False, '')
+    assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('No calibration run run1.', False, '')
     assert ui.batch_state(c, 'delay_fit', {}, ['run1'])[0].startswith('Needs a calibration run')
     assert ui.batch_state(night, 'holo_suncal', {}, [])[0].startswith('Night-time data')
 
     # An existing report is overwritten
     (ui.report_dir(a, 'delay_fit') / 'index.html').parent.mkdir(parents=True)
     (ui.report_dir(a, 'delay_fit') / 'index.html').touch()
-    assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('', True)
+    assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('', True, '')
 
     # A calibration run queued earlier in a batch counts; the run itself can't be queued twice
     job = ui.report_job(b, 'calibration', [], ui.report_dir(b, 'calibration') / 'run1')
     ui.REPORTS.jobs.append(job)
-    assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('', False)
+    assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('', False, '')
     ui.REPORTS.jobs.append(ui.report_job(a, 'delay_fit', [], ui.run_dir(a, 'delay_fit')))
-    assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('Already queued or running.', True)
+    assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('Already queued or running.', True, '')
 
 
 def test_fit_picks(ui, tmp_path):
@@ -95,9 +95,34 @@ def test_fit_skips_failed_cal(ui, tmp_path):
     assert ui.cal_paths(a, [ui.FIT_ALL]) == [cal / 'good']
     assert ui.cal_paths(a, [ui.FIT_NEW]) == [cal / 'good']
     assert ui.form_error(a, 'delay_fit', [], [cal / 'bad']) == 'calibration run bad failed QA'
-    assert ui.batch_state(a, 'delay_fit', {}, ['bad']) == ('Calibration run bad failed QA.', False)
-    assert ui.batch_state(a, 'delay_fit', {}, ['good']) == ('', False)
+    assert ui.batch_state(a, 'delay_fit', {}, ['bad']) == ('Calibration run bad failed QA.', False, '')
+    assert ui.batch_state(a, 'delay_fit', {}, ['good']) == ('', False, '')
 
     # Queued again, it will be fittable
     ui.REPORTS.jobs.append(ui.report_job(a, 'calibration', [], cal / 'bad'))
     assert set(ui.cal_paths(a, [ui.FIT_ALL])) == {cal / 'good', cal / 'bad'}
+
+
+def test_batch_redoes_unfinished(ui, tmp_path):
+    """A run killed part-way (e.g. before resume was saved) is redone by a batch, and not read by one."""
+    import json
+
+    a = make_set(ui, tmp_path, 'a', ['good', 'cut'])
+    cal = ui.report_dir(a, 'calibration')
+    (cal / 'good' / 'run.json').write_text(json.dumps({'script': 'run_stefcal', 'argv': [], 'started': 1.0, 'returncode': 0}))
+    # Killed before the old run's report was replaced: its index.html is still there
+    (cal / 'cut' / 'index.html').touch()
+    (cal / 'cut' / 'run.json').write_text(json.dumps({'script': 'run_stefcal', 'argv': [], 'started': 1.0, 'returncode': -9}))
+    assert ui.unfinished(cal / 'good') == ''
+    assert ui.unfinished(cal / 'cut') == 'failed (-9)'
+    assert ui.fit_runs(a) == [cal / 'good']
+
+    fit = ui.run_dir(a, 'delay_fit')
+    fit.mkdir(parents=True)
+    (fit / 'run.json').write_text(json.dumps({'script': 'delay_fit_report', 'argv': [], 'started': 1.0, 'returncode': None}))
+    assert ui.batch_state(a, 'delay_fit', {}, ['good']) == ('', False, 'interrupted')
+    assert ui.batch_state(a, 'delay_fit', {}, ['cut']) == ('Calibration run cut (failed (-9)) did not finish.', False, 'interrupted')
+
+    # Queued again, it will be readable
+    ui.REPORTS.jobs.append(ui.report_job(a, 'calibration', [], cal / 'cut'))
+    assert ui.batch_state(a, 'delay_fit', {}, ['cut']) == ('', False, 'interrupted')

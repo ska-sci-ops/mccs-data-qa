@@ -46,6 +46,8 @@ body { background: var(--skao-bg); color: var(--skao-navy); }
 .skao-selected { background: var(--skao-tint); box-shadow: inset 3px 0 var(--skao-magenta); }
 /* Date sections of the folder list: icon column as narrow as the folder rows', so names line up */
 .folder-group .q-item__section--avatar { min-width: 36px; color: #9e9e9e; }
+/* No padding around a section's rows (its list's pl-2 indents them), so nested names keep room beside the task icons */
+.folder-group .nicegui-expansion-content { padding: 0; }
 .skao-logo svg { display: block; width: 100%; height: auto; }
 .q-table th { font-weight: 700; }
 .ui-indent { margin-left: 1.5rem; border-left: 3px solid var(--skao-border); }

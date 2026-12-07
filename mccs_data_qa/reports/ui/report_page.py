@@ -260,9 +260,10 @@ class ReportPage:
         """Why the task's argv won't parse, or ''."""
         return ''
 
-    def batch_state(self, item: Path, task: Task, values: dict, names: list[str]) -> tuple[str, bool]:
-        """(why the task can't be queued on an item in a batch, or ''; whether it overwrites a report there)."""
-        return '', self.has_report(self.run_dir(item, task, values))
+    def batch_state(self, item: Path, task: Task, values: dict, names: list[str]) -> tuple[str, bool, str]:
+        """(why the task can't be queued on an item in a batch, or ''; whether it overwrites a report there; the
+        status of its last run there if that didn't finish, so needs redoing, else '')."""
+        return '', self.has_report(self.run_dir(item, task, values)), ''
 
     def label(self, d: Path) -> str:
         """A run folder, in notifications."""
@@ -337,7 +338,7 @@ class ReportPage:
                     auto_size_columns=False,
                 ).classes('ui-grid w-full').style('height: 70vh')
                 self.table.on('cellClicked', self.open_from_table)
-        with ui.left_drawer(value=True, bordered=True).props('width=360') as drawer:
+        with ui.left_drawer(value=True, bordered=True).props('width=400') as drawer:
             self.folder()
         with ui.splitter(value=34).classes('w-full ui-main') as self.splitter:
             with self.splitter.before, ui.column().classes('w-full pr-4 gap-2') as self.tasks_col:
@@ -495,7 +496,7 @@ class ReportPage:
                     icon = ui.icon(self.item_icon if is_item else 'folder', color='grey')
                 with ui.item_section():
                     # Truncate rather than run under the task icons
-                    label = ui.label(p.name).classes('ellipsis')
+                    label = ui.label(p.name).classes('ellipsis w-full')  # Full width, else it keeps its text's width
                 if is_item:
                     with ui.item_section().props('side') as side, ui.row().classes('gap-1 no-wrap') as icons:
                         pass
@@ -792,13 +793,14 @@ class ReportPage:
                 ui.button('None', on_click=lambda: tick_all(False)).props('flat dense no-caps')
             # Tall list with tight rows, so many items fit on screen at once
             with ui.scroll_area().classes('w-full h-[65vh] border rounded'), ui.column().classes('w-full gap-0'):
-                for p, (reason, overwrites) in zip(items, states, strict=True):
+                for p, (reason, overwrites, last) in zip(items, states, strict=True):
                     with ui.row().classes('w-full items-center no-wrap gap-2'):
-                        box = ui.checkbox(p.name, value=not reason and not overwrites, on_change=lambda: count())
+                        # Ticked if never run, or its last run didn't finish; a finished report is kept unless ticked
+                        box = ui.checkbox(p.name, value=not reason and (not overwrites or bool(last)), on_change=lambda: count())
                         box.props('dense').set_enabled(not reason)
                         if not reason:
                             boxes[p] = box
-                        note = reason or ('re-run (overwrites)' if overwrites else '')
+                        note = reason or (f'redo ({last})' if last else 're-run (overwrites)' if overwrites else '')
                         ui.label(note).classes(f'text-xs {"text-orange-9" if reason else "text-grey-7"}')
             with ui.row().classes('w-full justify-end'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')

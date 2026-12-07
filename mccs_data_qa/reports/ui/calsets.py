@@ -681,9 +681,20 @@ def failed_cal(d: Path) -> bool:
     return d not in cal_runs_coming(set_of(d)) and run_qa(d) == 'fail'
 
 
+@disk_cache
+def unfinished(d: Path) -> str:
+    """Status of the last run in a folder if it didn't finish ('interrupted', 'failed (-9)', 'cancelled'), else ''.
+
+    A live run reads as interrupted here (its run.json has no return code yet): callers rule those out first.
+    """
+    r = Run.load(d, with_log=False)
+    return r.status if r is not None and r.status != 'done' else ''
+
+
 def fit_runs(setdir: Path) -> list[Path]:
-    """Calibration runs of a set delay fit can read, done or coming: those not marked QA fail."""
-    return [d for d in dict.fromkeys(cal_runs(setdir) + cal_runs_coming(setdir)) if not failed_cal(d)]
+    """Calibration runs of a set delay fit can read, done or coming: those not marked QA fail, nor left unfinished."""
+    coming = cal_runs_coming(setdir)
+    return [d for d in dict.fromkeys(cal_runs(setdir) + coming) if not failed_cal(d) and (d in coming or not unfinished(d))]
 
 
 def cal_paths(setdir: Path, names: list[str]) -> list[Path]:
@@ -698,24 +709,31 @@ def cal_paths(setdir: Path, names: list[str]) -> list[Path]:
     return [setdir / 'reports' / n if '/' in n else report_dir(setdir, 'calibration') / n for n in names]
 
 
-def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> tuple[str, bool]:
-    """(why the report can't be queued on a set in a batch, or ''; whether it overwrites a report there).
+def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> tuple[str, bool, str]:
+    """(why the report can't be queued on a set in a batch, or ''; whether it overwrites a report there; the status
+    of its last run there if that didn't finish, so needs redoing, else '').
 
     A batch runs the same options, and reads calibration runs of the same names, on every set.
     """
     d = run_dir(setdir, name, values)
-    have = {x.name for x in cal_runs(setdir) + cal_runs_coming(setdir)}
+    coming = cal_runs_coming(setdir)
+    have = {x.name for x in cal_runs(setdir) + coming}
     have |= {f'delay_fit/{x.name}' for x in delay_fit_runs(setdir)} if name in DELAY_CAL else set()
     missing = [n for n in cal_names if n not in have]
-    failed = [d.name for d in cal_paths(setdir, cal_names) if failed_cal(d)] if name == 'delay_fit' else []
+    paths = [] if missing else cal_paths(setdir, cal_names)
+    failed = [x.name for x in paths if failed_cal(x)] if name == 'delay_fit' else []
+    # A calibration killed part-way can still hold some stations' cal files
+    cut = [f'{x.name} ({u})' for x in paths if x not in coming and (u := unfinished(x))]
+    busy = REPORTS.position(d) or (d in REPORTS.runs and REPORTS.runs[d].live)
     reason = (
         unavailable(setdir, name, values)
         or ('No calibration run picked.' if name in NEEDS_CAL and not cal_names else '')
         or (f'No calibration run {", ".join(missing)}.' if missing else '')
         or (f'Calibration run {", ".join(failed)} failed QA.' if failed else '')
-        or ('Already queued or running.' if REPORTS.position(d) or (d in REPORTS.runs and REPORTS.runs[d].live) else '')
+        or (f'Calibration run {", ".join(cut)} did not finish.' if cut else '')
+        or ('Already queued or running.' if busy else '')
     )
-    return reason, (d / 'index.html').exists()
+    return reason, (d / 'index.html').exists(), '' if busy else unfinished(d)
 
 
 @disk_cache
@@ -867,6 +885,8 @@ def warm_index(s: Path | None, dirs: list[Path], caldirs: list[Path], folders: l
         for d in [*dirs, *cal_runs(s), *delay_fit_runs(s)]:
             if has_report(d):
                 qa_label(d, run_qa(d))
+        for d in cal_runs(s):
+            unfinished(d)
         for d in caldirs:
             has_cal_files(d)
         read_set(s)
