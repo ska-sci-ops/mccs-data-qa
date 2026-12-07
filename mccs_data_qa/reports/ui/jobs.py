@@ -4,6 +4,9 @@ A Job waits in a JobQueue; when the queue starts it, it becomes a Run, which str
 memory (the last LOG_TAIL lines) and `<run folder>/run.log`, and records its outcome in `run.json` and, once it
 finishes, as a line of the HISTORY file.
 
+When the UI shuts down, the jobs running or queued are saved in INTERRUPTED_NAME, for the UI to offer to resume
+them when it starts again.
+
 Usage, to add the runs from before the history file existed (once; runs already in it are skipped):
     python -m mccs_data_qa.reports.ui.jobs --backfill ROOT
 """
@@ -21,7 +24,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
@@ -36,6 +39,9 @@ LOG_TAIL = 3000  # Lines of a run's log kept and shown; the whole log is in its 
 PACKAGE = 'mccs_data_qa.reports'  # Where a script given by its bare name lives
 HISTORY_NAME = '.job_history.jsonl'  # Name of the history file, in the folder of calibration sets
 HISTORY: Path | None = None  # Every finished run, a JSON line each; set by the UI. None: not recorded
+INTERRUPTED_NAME = '.interrupted_jobs.json'  # Jobs running or queued when the UI last stopped, next to HISTORY
+INTERRUPTED: list[dict] = []  # Those not resumed or dismissed yet: {'queue': name, 'job': job_spec(), 'running'}
+_stopping = False  # The UI is shutting down, so the runs it kills are interrupted, not failed
 
 
 def ago(t: float) -> str:
@@ -76,6 +82,7 @@ class Run:
     proc: asyncio.subprocess.Process | None = None
     rss: int = 0  # Memory of the script and the processes it started, bytes, while running
     peak_rss: int = 0
+    job: dict | None = None  # job_spec() of the job it was started from, to resume it
 
     @property
     def status(self) -> str:
@@ -131,7 +138,7 @@ class Run:
 
     def save(self):
         """Write run.json."""
-        write_json(self.dir / 'run.json', self.meta())
+        write_json(self.dir / 'run.json', {**self.meta(), 'job': self.job})
 
     @classmethod
     def load(cls, path: Path, with_log: bool = True) -> 'Run | None':
@@ -159,6 +166,7 @@ class Run:
                 cancelled=meta.get('cancelled', False),
                 finished=meta.get('finished'),
                 peak_rss=meta.get('peak_rss', 0),
+                job=meta.get('job'),
             )
         except (OSError, ValueError, KeyError) as err:
             logger.warning(f'Cannot read {path / "run.json"}: {err!r}')
@@ -178,6 +186,11 @@ class Job:
     def command_argv(self) -> list[str]:
         """The arguments the script runs with."""
         return self.argv
+
+
+def job_spec(job: Job) -> dict:
+    """A job's fields as JSON values (paths as strings), from which the UI can queue it again."""
+    return json.loads(json.dumps(asdict(job), default=str))
 
 
 QUEUES: list['JobQueue'] = []  # Every queue, so stop_all() reaches their runs
@@ -273,7 +286,7 @@ class JobQueue:
 
     def _start(self, job: Job) -> Run:
         """Start a job's script, in its run folder."""
-        r = Run(job.dir, job.script, job.command_argv(), time.time(), live=True)
+        r = Run(job.dir, job.script, job.command_argv(), time.time(), live=True, job=job_spec(job))
         r.dir.mkdir(parents=True, exist_ok=True)
         r.save()
         self.runs[r.dir] = r
@@ -364,7 +377,8 @@ async def execute(r: Run, on_finished: Callable[[Run], None] | None, then: Calla
             )
             sampler = asyncio.create_task(_sample_memory(r))
             await _pump(r, r.proc.stdout, log)
-            r.returncode = await r.proc.wait()
+            code = await r.proc.wait()
+            r.returncode = None if _stopping else code
     except asyncio.CancelledError:
         # The UI is shutting down: start nothing else
         shutdown = True
@@ -460,8 +474,44 @@ def backfill(root: Path, path: Path) -> int:
     return len(new)
 
 
+def interrupted_path() -> Path | None:
+    """The file of the jobs interrupted by the UI stopping, next to HISTORY; None if HISTORY is not set."""
+    return HISTORY.with_name(INTERRUPTED_NAME) if HISTORY else None
+
+
+def load_interrupted():
+    """Read the jobs interrupted when the UI last stopped into INTERRUPTED, at startup. An unreadable file is logged."""
+    path = interrupted_path()
+    if path is None or not path.exists():
+        return
+    try:
+        INTERRUPTED[:] = json.loads(path.read_text())
+    except (OSError, ValueError) as err:
+        logger.warning(f'Cannot read {path}: {err!r}')
+
+
+def clear_interrupted():
+    """Forget the interrupted jobs, once resumed or dismissed."""
+    INTERRUPTED.clear()
+    if path := interrupted_path():
+        path.unlink(missing_ok=True)
+
+
 def stop_all():
-    """Kill every live run, as the UI shuts down."""
+    """Kill every live run, as the UI shuts down, saving the jobs running or queued (and those interrupted
+    before, not yet resumed or dismissed) for the UI to offer to resume when it starts again."""
+    global _stopping
+    _stopping = True
+    jobs = [
+        *INTERRUPTED,
+        *({'queue': q.name, 'job': r.job, 'running': True} for q in QUEUES for r in q.live() if r.job),
+        *({'queue': q.name, 'job': job_spec(j), 'running': False} for q in QUEUES for j in q.jobs),
+    ]
+    if (path := interrupted_path()) and jobs:
+        try:
+            write_json(path, jobs)
+        except OSError as err:
+            logger.warning(f'Cannot save the interrupted jobs in {path}: {err!r}')
     for q in QUEUES:
         for r in q.live():
             _kill_group(r, signal.SIGKILL)

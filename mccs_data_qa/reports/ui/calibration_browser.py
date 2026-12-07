@@ -39,6 +39,7 @@ from mccs_data_qa.reports.ui.jobs import Job, Run, ago
 from mccs_data_qa.reports.ui.report_ui import (
     QUEUE_TIP,
     TITLE,
+    offer_resume,
     page_links,
     queue_views,
     report_theme,
@@ -250,6 +251,7 @@ async def sets_page():
             QUEUE_TIP,
         )
         page_links('sets/')
+        offer_resume()
         reviewer_chip()
 
     with ui.column().classes('w-full gap-3'):

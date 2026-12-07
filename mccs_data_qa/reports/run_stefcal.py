@@ -15,6 +15,8 @@ Usage:
 
 import argparse
 import os
+import pickle
+import shutil
 import warnings
 from pathlib import Path
 
@@ -66,6 +68,22 @@ def _per_channel(values: list, solved: np.ndarray) -> np.ndarray:
     return out
 
 
+def _checkpoint(path: Path, solve):
+    """solve()'s result, loaded from path if an earlier run saved it there, else solved and saved there.
+
+    The file is written whole or not at all, so a run killed while writing it leaves nothing to load.
+    """
+    if path.exists():
+        with open(path, 'rb') as f:
+            return pickle.load(f)
+    out = solve()
+    tmp = path.with_name(path.name + '.tmp')
+    with open(tmp, 'wb') as f:
+        pickle.dump(out, f)
+    os.replace(tmp, path)
+    return out
+
+
 def _calibrate_sweep(
     fn: str,
     outdir: str,
@@ -102,7 +120,8 @@ def _calibrate_sweep(
         nside (int): Healpix NSIDE of the sky model.
         mccs_eep (str): EEPs of an MCCS model, a key of `mccs_cal.MCCS_EEPS`.
         min_baseline (float): StefCal baseline cut in m for sky, sun and sun-ext; 0 for none.
-        reuse (bool): Keep an existing cal file instead of recalibrating.
+        reuse (bool): Resume: keep an existing cal file, or the channels already solved of an unfinished one
+            (saved in `{outdir}/.{station}.partial/`), instead of recalibrating.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX file.
         flag_freqs (list): (start, stop) Quantity frequency ranges to flag, e.g. known RFI bands.
 
@@ -115,6 +134,13 @@ def _calibrate_sweep(
     if reuse and os.path.exists(cal_path):
         logger.info(f'{aa.name}: using existing {cal_path}')
         return cal_path
+    # Each solved channel is saved here until the cal file is written, so a killed run can resume
+    partial = Path(outdir) / f'.{aa.name}.partial'
+    if reuse and partial.exists():
+        logger.info(f'{aa.name}: resuming, {len(list(partial.glob("*.pkl")))} channels already solved')
+    else:
+        shutil.rmtree(partial, ignore_errors=True)  # Solved with other options, maybe
+    partial.mkdir(parents=True, exist_ok=True)
 
     if cal_model in SUN_ONLY_MODELS:
         # Raises if the Sun is down at either end of the sweep
@@ -126,18 +152,22 @@ def _calibrate_sweep(
         dgs, suns, mccs = [], [], []
 
         def cal_channel(aa):
-            cal, dg = calibrate_channel(
-                aa,
-                cal_model,
-                leakage,
-                beam,
-                sky_model,
-                sigma_thr,
-                flags,
-                suncal_kwargs,
-                nside,
-                mccs_eep,
-                min_baseline,
+            f_hz = np.ravel(aa.f.to_value('Hz'))[0]  # The selected channel
+            cal, dg = _checkpoint(
+                partial / f'{f_hz:.0f}.pkl',
+                lambda: calibrate_channel(
+                    aa,
+                    cal_model,
+                    leakage,
+                    beam,
+                    sky_model,
+                    sigma_thr,
+                    flags,
+                    suncal_kwargs,
+                    nside,
+                    mccs_eep,
+                    min_baseline,
+                ),
             )
             if 'suncal' in cal.provenance:
                 suns.append(cal.provenance['suncal'])
@@ -185,7 +215,10 @@ def _calibrate_sweep(
         return cal
 
     cal = calibrate_sweep(aa, calibrate, flag_freqs)
-    write_cal(cal, cal_path)
+    # Written whole or not at all, as --reuse-cal takes any cal file there as finished
+    write_cal(cal, cal_path + '.tmp')
+    os.replace(cal_path + '.tmp', cal_path)
+    shutil.rmtree(partial, ignore_errors=True)
     logger.info(f'{aa.name}: wrote {cal_path}, median dG {np.median(cal.provenance["sweep"]["dG"]):.2e}')
     return cal_path
 
@@ -294,7 +327,8 @@ def run_stefcal(
         mccs_eep (str): EEPs of an MCCS model, a key of `mccs_cal.MCCS_EEPS`.
         min_baseline (float): StefCal baseline cut in m for sky, sun and sun-ext; 0 for none.
         n_jobs (int): Stations calibrated in parallel.
-        reuse_cal (bool): Keep existing `{station}.cal` files in the run folder instead of recalibrating.
+        reuse_cal (bool): Resume: keep existing `{station}.cal` files in the run folder, and the channels already
+            solved of unfinished stations, instead of recalibrating. Assumes the same options as before.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX files.
         flag_freqs (list): (start, stop) Quantity frequency ranges to flag, e.g. known RFI bands.
         cli_args (dict): Command-line arguments for the Settings tab (default: the arguments above).
@@ -533,7 +567,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--reuse-cal',
         action='store_true',
-        help='Keep existing {station}.cal files in the run folder instead of recalibrating',
+        help='Resume: keep finished {station}.cal files in the run folder, and the channels already solved of '
+        'unfinished ones (assumes the same options)',
     )
     parser.add_argument(
         '--flag-freqs',

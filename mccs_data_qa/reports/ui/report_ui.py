@@ -172,6 +172,45 @@ def page_links(here: str):
             ).tooltip(tip)
 
 
+def offer_resume():
+    """A toast, while there are jobs the UI's last shutdown interrupted, offering to resume them (see jobs.stop_all())."""
+    if not jobs.INTERRUPTED:
+        return
+    entries = list(jobs.INTERRUPTED)
+    labels = []
+    for e in entries:
+        job = calsets.job_from_spec(e['job'])
+        label = run_label(job.dir) if isinstance(job, calsets.ReportJob) else tool_label(job)
+        labels.append(f'{label} ({"running" if e["running"] else "queued"})')
+
+    def resume():
+        toast.delete()
+        if jobs.INTERRUPTED != entries:  # Answered on another page meanwhile
+            return
+        jobs.clear_interrupted()
+        # Those running first, then those queued, each in the order they were
+        for e in sorted(entries, key=lambda e: not e['running']):
+            calsets.resume(e)
+        ui.notify(f'Resumed {len(entries)} job{"s" * (len(entries) != 1)}; calibrations keep what they had solved')
+
+    def dismiss():
+        toast.delete()
+        jobs.clear_interrupted()
+
+    n = len(entries)
+    # In the page's layout, not the header it is called from, so it takes none of the header's styles
+    with ui.context.client.layout, ui.card().classes('fixed bottom-4 right-4 z-50 w-96 max-w-full shadow-lg') as toast:
+        ui.label(f'The UI restarted while {n} job{"s were" if n != 1 else " was"} running or queued').classes(
+            'text-subtitle2'
+        )
+        ui.label('\n'.join(labels)).classes('text-xs font-mono whitespace-pre-line break-all')
+        with ui.row().classes('w-full justify-end'):
+            ui.button('Dismiss', on_click=dismiss).props('flat no-caps').tooltip(
+                'Leave them; an interrupted calibration run can still be resumed from its row'
+            )
+            ui.button('Resume', icon='restore', on_click=resume).props('unelevated no-caps')
+
+
 def task_of(d: Path) -> str:
     """Report name of a run folder: 'holo_suncal' for a Sun holography run, else its folder under reports/."""
     return 'holo_suncal' if calsets.is_holo_run(d) else run_name(d).split('/')[0]
@@ -347,6 +386,7 @@ class CalibrationPage(ReportPage):
 
     def header_buttons(self):
         page_links('')
+        offer_resume()
 
     def queue_views(self) -> list[QueueView]:
         return queue_views(self.show, lambda r: (STATE.update(show_tool=r), ui.navigate.to('jobs/')))
@@ -463,10 +503,19 @@ class CalibrationPage(ReportPage):
         """Per calibration run: folder, status, colour, QA mark, QA chip text, and why it can't be deleted."""
         out = []
         for d in dict.fromkeys(cal_runs(s) + cal_runs_coming(s)):
-            _, status, color, busy = self.status_of(d)
+            r, status, color, busy = self.status_of(d)
             qa = run_qa(d) if calsets.has_report(d) and not busy else 'unreviewed'
-            out.append((d, status, color, qa, qa_label(d, qa), cal_in_use(d)))
+            resumable = r is not None and r.status == 'interrupted' and bool(r.job) and not busy
+            out.append((d, status, color, qa, qa_label(d, qa), cal_in_use(d), resumable))
         return tuple(out)
+
+    def resume_run(self, r: Run):
+        """Queue an interrupted calibration run again with its options, keeping the stations and channels it solved."""
+        started = self.queue.add(calsets.job_from_spec(r.job))
+        if started:
+            self.show(started)
+        else:
+            ui.notify(f'Queued {self.label(r.dir)} at position {self.queue.position(r.dir)}')
 
     @ui.refreshable_method
     def cal_list(self):
@@ -475,10 +524,15 @@ class CalibrationPage(ReportPage):
         self.view['cal_list'] = rows
         if not rows:
             ui.label('No calibration runs yet: add one.').classes('text-xs text-grey-7')
-        for d, status, color, qa, label, in_use in rows:
+        for d, status, color, qa, label, in_use, resumable in rows:
             with ui.row().classes('w-full items-center no-wrap gap-1'):
                 ui.label(d.name).classes('text-xs font-mono grow break-all')
                 ui.badge(status, color=color).props('rounded')
+                if resumable:
+                    r = self.run_for(d)
+                    ui.button(icon='restore', on_click=lambda r=r: self.resume_run(r)).props(
+                        'flat dense size=sm color=primary'
+                    ).tooltip('Resume: keep the stations and channels already solved')
                 if qa != 'unreviewed':
                     ui.badge(label).props(f'rounded color={mark_color(qa)} text-color=primary')
                 ui.button(icon='article', on_click=lambda d=d: self.show(self.run_for(d), self.t_report)).props(
@@ -682,6 +736,7 @@ def folder_columns() -> list[dict]:
 
 app.on_startup(preload_parsers)
 app.on_startup(lambda: load_max_jobs(QUEUES))
+app.on_startup(jobs.load_interrupted)
 app.on_shutdown(stop_all)
 
 

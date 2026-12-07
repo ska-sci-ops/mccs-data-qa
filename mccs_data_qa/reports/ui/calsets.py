@@ -292,6 +292,29 @@ REPORTS = JobQueue('reports', ready=cal_ready, blocked=run_now_blocked, on_finis
 TOOLS = JobQueue('tools')
 
 
+def job_from_spec(spec: dict) -> Job:
+    """A job to resume, from its `jobs.job_spec()`: a ReportJob if it was one, else a Job.
+
+    A calibration resumes with --reuse-cal, so it keeps the stations and channels already solved; anything else
+    runs again from the start.
+    """
+    spec = {k: v for k, v in spec.items() if k != 'queued'}  # Queued now
+    argv = list(spec['argv'])
+    if spec['script'] == SCRIPTS['calibration'] and '--reuse-cal' not in argv:
+        argv.append('--reuse-cal')
+    paths = {'dir': Path(spec['dir'])}
+    if 'set' not in spec:
+        return Job(**spec | paths | {'argv': argv})
+    paths |= {'set': Path(spec['set']), 'caldirs': [Path(d) for d in spec['caldirs']]}
+    return ReportJob(**spec | paths | {'argv': argv})
+
+
+def resume(entry: dict) -> Run | None:
+    """Queue a job interrupted by the UI stopping, a `jobs.INTERRUPTED` entry. Returns its run if it started."""
+    queue = TOOLS if entry['queue'] == TOOLS.name else REPORTS
+    return queue.add(job_from_spec(entry['job']))
+
+
 
 def run_for(d: Path, name: str) -> Run | None:
     """The run in a folder started since the UI started, or the last one on disk.

@@ -15,7 +15,7 @@ from nicegui import ui
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.calsets import CONVERT, SPIDER, STATE, TOOLS, run_label, set_of, tool_label
 from mccs_data_qa.reports.ui.jobs import Run, gib, history_run, read_history
-from mccs_data_qa.reports.ui.report_ui import QUEUE_TIP, TITLE, page_links, queue_views, report_theme, tool_status
+from mccs_data_qa.reports.ui.report_ui import QUEUE_TIP, TITLE, offer_resume, page_links, queue_views, report_theme, tool_status
 from mccs_data_qa.reports.ui.ui_kit import GRID_OPTIONS, LogView, brand, queue_menu, reviewer_chip, url
 
 COLUMNS = [
@@ -144,6 +144,7 @@ def jobs_page():
             QUEUE_TIP,
         )
         page_links('jobs/')
+        offer_resume()
         reviewer_chip()
 
     with ui.column().classes('w-full gap-3'):
