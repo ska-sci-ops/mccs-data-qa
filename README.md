@@ -34,10 +34,10 @@ Sweeps are QA'd on file count: 385 (64-448), or the daytime ranges 321 (128-448)
 
 ### Reports
 
-The reports need the `reports` extra (python 3.12+, pulls ska-ost-low-uv from GitLab):
+The reports need python 3.12+ (the install pulls ska-ost-low-uv from GitLab):
 
 ```
-uv pip install '.[reports]'
+uv pip install .
 ```
 
 Convert a calibration set, then browse to its parent folder in the report UI:

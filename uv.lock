@@ -3121,9 +3121,16 @@ dependencies = [
     { name = "astropy", version = "6.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "astropy", version = "6.1.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "astropy", version = "8.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "fastapi", marker = "python_full_version >= '3.12'" },
     { name = "h5py", version = "3.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "h5py", version = "3.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "healpy", marker = "python_full_version >= '3.12'" },
+    { name = "hickle", marker = "python_full_version >= '3.12'" },
+    { name = "jax", marker = "python_full_version >= '3.12'" },
+    { name = "jinja2", marker = "python_full_version >= '3.12'" },
     { name = "loguru" },
+    { name = "matplotlib", marker = "python_full_version >= '3.12'" },
+    { name = "nicegui", marker = "python_full_version >= '3.12'" },
     { name = "numpy", version = "1.26.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
@@ -3131,7 +3138,12 @@ dependencies = [
     { name = "openpyxl" },
     { name = "pandas", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "pandas", version = "3.0.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "psutil", marker = "python_full_version >= '3.12'" },
     { name = "pyyaml" },
+    { name = "scipy", marker = "python_full_version >= '3.12'" },
+    { name = "ska-low-mccs-calibration", marker = "python_full_version >= '3.12'" },
+    { name = "ska-ost-low-uv", extra = ["postx"], marker = "python_full_version >= '3.12'" },
+    { name = "ska-sdp-func-python", marker = "python_full_version >= '3.12'" },
     { name = "tqdm" },
     { name = "xlsxwriter" },
 ]
@@ -3146,20 +3158,6 @@ app = [
 notebook = [
     { name = "ipywidgets" },
 ]
-reports = [
-    { name = "fastapi", marker = "python_full_version >= '3.12'" },
-    { name = "healpy", marker = "python_full_version >= '3.12'" },
-    { name = "hickle", marker = "python_full_version >= '3.12'" },
-    { name = "jax", marker = "python_full_version >= '3.12'" },
-    { name = "jinja2", marker = "python_full_version >= '3.12'" },
-    { name = "matplotlib", marker = "python_full_version >= '3.12'" },
-    { name = "nicegui", marker = "python_full_version >= '3.12'" },
-    { name = "psutil", marker = "python_full_version >= '3.12'" },
-    { name = "scipy", marker = "python_full_version >= '3.12'" },
-    { name = "ska-low-mccs-calibration", marker = "python_full_version >= '3.12'" },
-    { name = "ska-ost-low-uv", extra = ["postx"], marker = "python_full_version >= '3.12'" },
-    { name = "ska-sdp-func-python", marker = "python_full_version >= '3.12'" },
-]
 
 [package.dev-dependencies]
 dev = [
@@ -3171,30 +3169,30 @@ dev = [
 requires-dist = [
     { name = "astropy" },
     { name = "bokeh", marker = "extra == 'app'" },
-    { name = "fastapi", marker = "python_full_version >= '3.12' and extra == 'reports'" },
+    { name = "fastapi", marker = "python_full_version >= '3.12'" },
     { name = "h5py" },
-    { name = "healpy", marker = "python_full_version >= '3.12' and extra == 'reports'" },
-    { name = "hickle", marker = "python_full_version >= '3.12' and extra == 'reports'", specifier = ">=5" },
+    { name = "healpy", marker = "python_full_version >= '3.12'" },
+    { name = "hickle", marker = "python_full_version >= '3.12'", specifier = ">=5" },
     { name = "ipywidgets", marker = "extra == 'notebook'" },
-    { name = "jax", marker = "python_full_version >= '3.12' and extra == 'reports'" },
-    { name = "jinja2", marker = "python_full_version >= '3.12' and extra == 'reports'", specifier = ">=3.1" },
+    { name = "jax", marker = "python_full_version >= '3.12'" },
+    { name = "jinja2", marker = "python_full_version >= '3.12'", specifier = ">=3.1" },
     { name = "loguru" },
-    { name = "matplotlib", marker = "python_full_version >= '3.12' and extra == 'reports'" },
-    { name = "nicegui", marker = "python_full_version >= '3.12' and extra == 'reports'", specifier = ">=3" },
+    { name = "matplotlib", marker = "python_full_version >= '3.12'" },
+    { name = "nicegui", marker = "python_full_version >= '3.12'", specifier = ">=3" },
     { name = "numpy" },
     { name = "openpyxl" },
     { name = "pandas" },
     { name = "panel", marker = "extra == 'app'" },
-    { name = "psutil", marker = "python_full_version >= '3.12' and extra == 'reports'", specifier = ">=7.2.2" },
+    { name = "psutil", marker = "python_full_version >= '3.12'", specifier = ">=7.2.2" },
     { name = "pyyaml" },
-    { name = "scipy", marker = "python_full_version >= '3.12' and extra == 'reports'" },
-    { name = "ska-low-mccs-calibration", marker = "python_full_version >= '3.12' and extra == 'reports'", git = "https://gitlab.com/dancpr/ska-low-mccs-calibration.git?rev=dev-combined" },
-    { name = "ska-ost-low-uv", extras = ["postx"], marker = "python_full_version >= '3.12' and extra == 'reports'", git = "https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git?rev=main" },
-    { name = "ska-sdp-func-python", marker = "python_full_version >= '3.12' and extra == 'reports'", git = "https://gitlab.com/dancpr/ska-sdp-func-python.git?rev=aiv-000-solver-fix-and-optimise" },
+    { name = "scipy", marker = "python_full_version >= '3.12'" },
+    { name = "ska-low-mccs-calibration", marker = "python_full_version >= '3.12'", git = "https://gitlab.com/dancpr/ska-low-mccs-calibration.git?rev=dev-combined" },
+    { name = "ska-ost-low-uv", extras = ["postx"], marker = "python_full_version >= '3.12'", git = "https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git?rev=main" },
+    { name = "ska-sdp-func-python", marker = "python_full_version >= '3.12'", git = "https://gitlab.com/dancpr/ska-sdp-func-python.git?rev=aiv-000-solver-fix-and-optimise" },
     { name = "tqdm" },
     { name = "xlsxwriter" },
 ]
-provides-extras = ["app", "notebook", "reports"]
+provides-extras = ["app", "notebook"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest" }]

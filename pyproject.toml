@@ -17,13 +17,7 @@ dependencies = [
     "loguru",
     "xlsxwriter",
     "openpyxl",
-]
-
-[project.optional-dependencies]
-app = ["panel", "bokeh"]
-notebook = ["ipywidgets"]
-# ska-ost-low-uv needs python 3.12+; the base install stays light for the MCCS host
-reports = [
+    # Report deps need python 3.12+; on older pythons (the MCCS host) only the spider installs
     "ska-ost-low-uv[postx] @ git+https://gitlab.com/ska-telescope/ost/ska-ost-low-uv.git@main ; python_version >= '3.12'",
     # MCCS station calibration solver (SFT GSM/SUN/SUN_FAST); its ska-sdp-* deps are on the SKAO index below
     "ska-low-mccs-calibration @ git+https://gitlab.com/dancpr/ska-low-mccs-calibration.git@dev-combined ; python_version >= '3.12'",
@@ -40,6 +34,10 @@ reports = [
     "healpy ; python_version >= '3.12'",
     "jax ; python_version >= '3.12'",
 ]
+
+[project.optional-dependencies]
+app = ["panel", "bokeh"]
+notebook = ["ipywidgets"]
 
 [dependency-groups]
 dev = ["pytest"]
