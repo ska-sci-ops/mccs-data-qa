@@ -30,6 +30,8 @@
       return `<span class="ui-link">${chip('', p.value.replace('_', ' '), ic, bg)}</span>`;
     },
     status: (p) => chip(p.value === 'FAILED' ? 'bad' : 'good', p.value),
+    // A finished job's status: done, cancelled, interrupted or failed (code)
+    jobStatus: (p) => chip(p.value === 'done' ? 'good' : p.value === 'cancelled' ? 'partial' : 'bad', p.value),
     // Observations still on the server out of the set's total; unknown for workbooks built before the check
     onDisk: (p) => {
       if (p.value == null) return none;
