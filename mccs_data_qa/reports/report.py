@@ -27,6 +27,7 @@ from mccs_data_qa.reports.mccs_cal import (
 from ska_ost_low_uv.io import read_uvx
 from ska_ost_low_uv.postx.aeps.eep_models import EEP_DIR_ENV, _eep_path
 from ska_ost_low_uv.postx.calibration.flagging import (
+    _resolve_channel_flags,
     apply_channel_flags,
     flag_antennas_multichannel,
     flag_channels,
@@ -466,9 +467,10 @@ def calibrate_channel(
 def calibrate_sweep(aa, calibrate, flag_freqs: list | None = None):
     """Flag antennas and RFI channels of a station sweep, calibrate it, then flag channels on the cal.
 
-    Flagged channels are those with a bad timestamp (see `bad_channel_times()`), in `flag_freqs`, already
-    flagged in the cal returned by `calibrate`, or with RFI in the autocorrelation or gain spectra (see
-    `flag_channels()` and `flag_channels_from_cal()`).
+    Flagged channels are those with a bad timestamp (see `bad_channel_times()`), zero-filled by the converter
+    (see `zero_filled_channels()`, these are not solved), in `flag_freqs`, already flagged in the cal returned by
+    `calibrate`, or with RFI in the autocorrelation or gain spectra (see `flag_channels()` and
+    `flag_channels_from_cal()`).
 
     Args:
         aa (ApertureArray): Station sweep.
@@ -480,10 +482,15 @@ def calibrate_sweep(aa, calibrate, flag_freqs: list | None = None):
     Returns:
         cal (UVXAntennaCal): The cal, with flagged channels zeroed.
     """
+    zeroed = zero_filled_channels(aa.uvx)
+    # Not solved: calibrate()'s solver skips channels flagged here, zeroing and flagging their gains
+    fl = aa.calibration.flagging
+    fl.channel_flags = zeroed if fl.channel_flags is None else fl.channel_flags | zeroed
     ant_flags = flag_antennas_multichannel(aa)
-    rfi = flag_channels(aa, antenna_flags=ant_flags, initial_flags=flag_freqs)
+    # Zero-filled channels are kept out of the RFI spectral fit
+    rfi = flag_channels(aa, antenna_flags=ant_flags, initial_flags=_resolve_channel_flags(aa.f, flag_freqs) | zeroed)
     cal = calibrate(aa, ant_flags)
-    bad = bad_channel_times(aa.uvx) | rfi | cal.flags.channel.values
+    bad = bad_channel_times(aa.uvx) | zeroed | rfi | cal.flags.channel.values
     dg = cal.provenance.get('sweep', {}).get('dG')
     bad |= flag_channels_from_cal(cal, dG=dg, initial_flags=bad)
     return apply_channel_flags(cal, bad)
@@ -615,6 +622,24 @@ def bad_channel_times(uvx, tol_s: float = CHANNEL_TIME_TOL_S) -> np.ndarray:
             f'{uvx.name}: {bad.sum()} channel(s) with bad timestamps, off the sweep time step by '
             f'{np.round(t[bad] - t_fit[bad]).astype(int).tolist()} s: channels {np.flatnonzero(bad).tolist()}'
         )
+    return bad
+
+
+def zero_filled_channels(uvx) -> np.ndarray:
+    """Channels the sweep converter zero-filled (an unreadable or short raw file), from `provenance['flagged_channels']`.
+
+    Logs a warning listing any. Files converted before ska-ost-low-uv wrote that key give none.
+
+    Args:
+        uvx (UVX): Station data.
+
+    Returns:
+        bad (np.ndarray): (n_freq,) boolean, True for zero-filled channels.
+    """
+    bad = np.zeros(uvx.data.sizes['frequency'], dtype=bool)
+    bad[np.asarray(uvx.provenance.get('flagged_channels', []), dtype=int)] = True
+    if bad.any():
+        logger.warning(f'{uvx.name}: {bad.sum()} zero-filled channel(s), flagged: {np.flatnonzero(bad).tolist()}')
     return bad
 
 

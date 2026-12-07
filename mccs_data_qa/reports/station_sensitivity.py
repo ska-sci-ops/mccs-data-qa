@@ -53,6 +53,7 @@ from mccs_data_qa.reports.report import (
     read_station,
     table,
     write_report,
+    zero_filled_channels,
 )
 from tqdm import tqdm
 
@@ -419,7 +420,7 @@ def run_check(aa: ApertureArray, n_real: int = 10, seed: int = 42, nside: int = 
     """Image thermal noise drawn from the calibrated autos; S / sigma_pred should have unit std at all ZA."""
     logger.info(f'[check] {aa.name}: noise injection, {n_real} realisations')
     rng = np.random.default_rng(seed)
-    good_ch = np.flatnonzero(~aa.cal.flags.channel.values)
+    good_ch = np.flatnonzero(~(aa.cal.flags.channel.values | zero_filled_channels(aa.uvx)))
     if not len(good_ch):
         logger.warning(f'[check] {aa.name}: every channel is flagged in the cal, skipping')
         return
@@ -464,7 +465,8 @@ def run_check(aa: ApertureArray, n_real: int = 10, seed: int = 42, nside: int = 
 def run_sens(aa: ApertureArray, sky_model: str, prefix: str, nside: int = NSIDE_SIM):
     """Element and station SEFD and A/T per channel, per pol and Stokes I, Q, U, V, write hkl and csv."""
     logger.info(f'[sens] {aa.name}: {len(aa.f)} channels')
-    cal_flags = aa.cal.flags.channel.values.copy()
+    # Zero-filled channels too, in case the cal predates their flagging
+    cal_flags = aa.cal.flags.channel.values | zero_filled_channels(aa.uvx)
     if cal_flags.all():
         raise ValueError(f'[sens] {aa.name}: every channel is flagged in the cal; exclude it with --flag')
     df = {'xx': [], 'yy': [], 'i': []}
