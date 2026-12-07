@@ -9,3 +9,4 @@ mccs_data_qa.egg-info/
 mccs_data_qa/__pycache__/__init__.cpython-311.pyc
 *.pyc
 .nicegui/
+observation_log_cleaned.xlsx
