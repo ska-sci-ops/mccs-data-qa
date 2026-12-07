@@ -39,7 +39,7 @@ from ska_ost_low_uv.utils import get_resource_path
 
 # Report folders under a calibration set's reports/ folder, in the order of the nav bar between them.
 # calibration/ holds a folder per calibration run: one per stefcal option combination, and HOLO_RUN.
-REPORTS = ('quicklook', 'calibration', 'delay_fit', 'sensitivity', 'diagnose')
+REPORTS = ('quicklook', 'calibration', 'delay_fit', 'delay_compare', 'sensitivity', 'diagnose')
 HOLO_RUN = 'sun-holography'
 # Report plots open full size in a modal, so are saved above matplotlib's 100 dpi
 mpl.rcParams['savefig.dpi'] = 150
@@ -57,6 +57,7 @@ CHANNEL_TIME_TOL_S = 60
 CAL_MODELS = ('sun+sky', 'sky', 'sun', 'sun-ext')
 SUN_ONLY_MODELS = ('sun', 'sun-ext', 'mccs-sun', 'mccs-sunfast')  # Need the Sun up for the whole sweep
 LEAKAGE = ('solve', 'none')
+SKY_MODELS = ('gsm16', 'gsm08', 'lfsm', 'mckay25')
 DEFAULT_SIGMA_THR = 5
 # Default Sun-only StefCal baseline cut (m): sims of S8-1 at 150-300 MHz put the best cut at 10-18 m, and above
 # ~20 m the central antennas lose all their baselines
@@ -128,7 +129,10 @@ def base_parser(
 
     cal = p.add_argument_group('calibration')
     if sigma_thr is None:
-        cal.add_argument('--sky-model', default='gsm16', help='Diffuse sky model, also the flux reference')
+        cal.add_argument(
+            '--sky-model', choices=SKY_MODELS, default='gsm16',
+            help='Diffuse sky model, also the flux reference (mckay25: above 60 MHz only)',
+        )
         return p
     p.add_argument(
         '--sigma-thr',
@@ -151,7 +155,10 @@ def base_parser(
             else ''
         ),
     )
-    cal.add_argument('--sky-model', default='gsm16', help='Diffuse sky model, also the flux reference')
+    cal.add_argument(
+        '--sky-model', choices=SKY_MODELS, default='gsm16',
+        help='Diffuse sky model, also the flux reference (mckay25: above 60 MHz only)',
+    )
     cal.add_argument(
         '--leakage',
         choices=LEAKAGE,

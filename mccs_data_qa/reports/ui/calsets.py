@@ -3,7 +3,8 @@
 A calibration set is a folder holding `calibration_set.yaml` and one UVX sweep per station. Each report is written
 to `<set>/reports/<name>/`, along with its log. Each calibration run (a stefcal option combination, or Sun
 holography) goes in its own folder `<set>/reports/calibration/<run>/`, with the `{station}.cal` files that the
-delay fit and sensitivity reports read; `reports/calibration/index.html` compares the runs.
+delay fit and sensitivity reports read; `reports/calibration/index.html` compares the runs. Delay fit writes
+`reports/delay_fit/<run>/`, and Delay comparison plots those fits against each other in `reports/delay_compare/`.
 
 Reports run from REPORTS, a queue shared across sets, as many at once as its Queue menu setting allows; quicklooks go
 to its front, and reports that read calibration runs wait for them. Conversions and database updates run from TOOLS,
@@ -49,6 +50,7 @@ SCRIPTS = {
     'quicklook': 'quicklook_aa1',
     'calibration': 'run_stefcal',
     'delay_fit': 'delay_fit_report',
+    'delay_compare': 'delay_compare',
     'holo_suncal': 'holo_suncal',
     'sensitivity': 'station_sensitivity',
     'diagnose': 'diagnose',
@@ -56,9 +58,9 @@ SCRIPTS = {
 CALIBRATION = ('calibration', 'holo_suncal')  # Write a calibration run folder in reports/calibration/
 NEEDS_CAL = ('delay_fit', 'sensitivity')  # Read the {station}.cal files of calibration runs
 OPTIONAL_CAL = ('diagnose',)  # Can read a calibration run, if one is picked
-MULTI_CAL = ('delay_fit',)  # Reads several calibration runs, and compares them
+FIT_NEW, FIT_ALL = 'new', 'all'  # Delay fit's Fit new (runs without a fit) and Refit all (every run)
 DELAY_CAL = ('sensitivity',)  # Can also read a delay fit run, with its calibration run's amplitudes
-INDENTED = ('delay_fit',)  # Card shown under the Calibration card
+INDENTED = ('delay_fit', 'delay_compare')  # Cards shown under the Calibration card
 PRIORITY = ('quicklook',)  # Queued ahead of the other reports
 DAY_ONLY = ('holo_suncal',)  # Need the Sun up
 TWO_INTEGRATIONS = ('sensitivity',)  # Need two integrations per channel, for difference images
@@ -67,6 +69,7 @@ INFO = {
     'quicklook': ('visibility', 'Quicklook', 'Calibrates one channel; all-sky images and station comparison.'),
     'calibration': ('tune', 'Calibration', 'Stefcal on every channel; writes the {station}.cal files.'),
     'delay_fit': ('timeline', 'Delay fit', 'Fits delays to the gain phases of the calibration runs.'),
+    'delay_compare': ('compare', 'Delay comparison', 'Plots the delay fits of the calibration runs against each other.'),
     'holo_suncal': (
         'wb_sunny',
         'Sun holography',
@@ -79,7 +82,7 @@ INFO = {
         'Checks every antenna for faults and lists the suspects; a calibration run adds delay checks.',
     ),
 }
-SET_ARGS = ('datadir', 'eb', 'outdir', 'caldir', 'delay_caldir')  # Filled in from the selected set
+SET_ARGS = ('datadir', 'eb', 'outdir', 'caldir', 'delay_caldir', 'fitdir')  # Filled in from the selected set
 HIDDEN_ARGS = {'run_stefcal': ('reuse_cal',)}  # Not in a script's form: a re-run replaces its cal files
 # Form fields shown only for these --cal-model values
 CAL_MODEL_ONLY = {
@@ -103,13 +106,15 @@ ONLY_WHEN = {'cal_model': CAL_MODEL_ONLY}
 # Form select labels, by field and choice
 CHOICE_LABELS = {
     'cal_model': {
-        'sun+sky': 'sun (extended) + sky',
-        'sun': 'sun (point source)',
-        'sun-ext': 'sun (extended)',
-        'mccs-gsm': 'MCCS GSM (GSM + point Sun, EEPs)',
-        'mccs-sun': 'MCCS SUN (point Sun, EEPs)',
-        'mccs-sunfast': 'MCCS SUN_FAST (point Sun, no EEPs)',
+        'sun+sky': 'low-uv: diffuse sky + sun (extended)',
+        'sky': 'low-uv: diffuse sky',
+        'sun': 'low-uv: sun (point source)',
+        'sun-ext': 'low-uv: sun (extended)',
+        'mccs-gsm': 'MCCS cal: GSM (GSM + point Sun, EEPs)',
+        'mccs-sun': 'MCCS cal: SUN (point Sun, EEPs)',
+        'mccs-sunfast': 'MCCS cal: SUN_FAST (point Sun, no EEPs)',
     },
+    'sky_model': {'mckay25': 'mckay25 (above 60 MHz only)'},
     'mccs_eep': {'regular': 'regular (npz, $EEP_PATH)'},
 }
 SET_QA = ('healthy', 'mostly_healthy', 'degraded', 'fail')
@@ -205,6 +210,8 @@ def enqueue(
 def set_argv(job: ReportJob) -> list[str]:
     """Arguments that point a script at the set's files, its report folder, and the calibration runs it reads."""
     args = {'datadir': job.set, 'eb': '*', 'outdir': report_dir(job.set, job.name)}
+    if job.name == 'delay_compare':
+        args['fitdir'] = report_dir(job.set, 'delay_fit')
     argv = [f'--{k}={v}' for k, v in args.items()]
     if not job.caldirs:
         return argv
@@ -227,6 +234,8 @@ def form_argv(fields: list[Field], values: dict) -> list[str]:
 
 def form_error(setdir: Path, name: str, argv: list[str], caldirs: list[Path]) -> str:
     """argparse's error for a report's argv with the set's arguments added, as the queue will run it, or ''."""
+    if name == 'delay_fit' and not caldirs:
+        return 'no calibration run to fit'
     job = report_job(setdir, name, argv, run_dir(setdir, name), caldirs)
     return argv_error(PARSERS[module_of(SCRIPTS[name])], job.command_argv())
 
@@ -240,7 +249,9 @@ def _writes(job: ReportJob) -> set[Path]:
 
 
 def _reads(job: ReportJob) -> set[Path]:
-    """Calibration run folders a job reads."""
+    """Calibration (or delay fit) run folders a job reads."""
+    if job.name == 'delay_compare':
+        return {report_dir(job.set, 'delay_fit')}
     # A delay fit run is read with the calibration run of the same name, see set_argv()
     return set(job.caldirs) | {
         report_dir(job.set, 'calibration') / d.name for d in job.caldirs if d.parent.name == 'delay_fit'
@@ -249,10 +260,12 @@ def _reads(job: ReportJob) -> set[Path]:
 
 def cal_ready(job: ReportJob) -> bool:
     """Whether the calibration runs a job reads are done, and no queued job will rewrite them."""
-    if job.name not in NEEDS_CAL and not job.caldirs:
+    reads = _reads(job)
+    if job.name not in NEEDS_CAL and not reads:
         return True
     pending = set().union(*map(_writes, REPORTS.jobs))
-    return bool(job.caldirs) and all(has_cal_files(d) for d in job.caldirs) and not _reads(job) & pending
+    has_cals = bool(job.caldirs) or job.name not in NEEDS_CAL
+    return has_cals and all(has_cal_files(d) for d in job.caldirs) and not reads & pending
 
 
 def run_now_blocked(job: ReportJob) -> str:
@@ -598,6 +611,8 @@ def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
         return 'One integration per channel: needs two for difference images.'
     if name in NEEDS_CAL and not cal_coming(setdir):
         return 'Needs a calibration run: run Calibration or Sun holography first.'
+    if name == 'delay_compare' and not (delay_fit_runs(setdir) or fit_coming(setdir)):
+        return 'Needs delay fits: run Delay fit first.'
     if name in DAY_ONLY and is_daytime(setdir) is False:
         return 'Night-time data: needs the Sun up.'
     if values and 'cal_model' in values:
@@ -618,7 +633,7 @@ def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
 def cal_warning(setdir: Path, values: dict) -> str:
     """A warning about form values that can run on a set but probably shouldn't, or ''."""
     if values.get('cal_model') == 'sky' and is_daytime(setdir):
-        return 'Daytime data: the Sun is up but not in the sky model. sun (extended) + sky includes it.'
+        return 'Daytime data: the Sun is up but not in the sky model. low-uv: diffuse sky + sun (extended) includes it.'
     return ''
 
 
@@ -635,7 +650,14 @@ def cal_runs_coming(setdir: Path) -> list[Path]:
 
 
 def cal_paths(setdir: Path, names: list[str]) -> list[Path]:
-    """Calibration (or delay fit, 'delay_fit/<run>') run folders of these names in a set."""
+    """Calibration (or delay fit, 'delay_fit/<run>') run folders of these names in a set.
+
+    FIT_ALL is every calibration run, done or coming; FIT_NEW those of them without a delay fit.
+    """
+    if names in ([FIT_ALL], [FIT_NEW]):
+        runs = list(dict.fromkeys(cal_runs(setdir) + cal_runs_coming(setdir)))
+        fitted = {d.name for d in delay_fit_runs(setdir)} if names == [FIT_NEW] else set()
+        return [d for d in runs if d.name not in fitted]
     return [setdir / 'reports' / n if '/' in n else report_dir(setdir, 'calibration') / n for n in names]
 
 
@@ -776,6 +798,12 @@ def importable_sets(setdir: Path) -> dict[str, list[str]]:
         (p for p in setdir.parent.iterdir() if (p / SET_YAML).exists()), key=lambda p: station_key(p.name)
     )
     return {str(p): names for p in sets if p != setdir and (names := [d.name for d in cal_runs(p)])}
+
+
+def fit_coming(setdir: Path) -> bool:
+    """Whether a delay fit of the set is going or queued."""
+    d = report_dir(setdir, 'delay_fit')
+    return any(r.dir == d for r in REPORTS.live()) or any(j.dir == d for j in REPORTS.jobs)
 
 
 def cal_coming(setdir: Path) -> bool:

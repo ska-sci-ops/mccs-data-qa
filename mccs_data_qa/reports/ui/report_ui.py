@@ -2,8 +2,9 @@
 
 Browse to a folder of calibration sets (subfolders holding `calibration_set.yaml` and one UVX sweep per
 station), pick a set to see its yaml, and run reports on it (see calsets.py for where they go and what they need).
-Delay fit and sensitivity read the runs picked on their cards. Reports wait in a queue shared across sets, managed
-from the Queue button in the header, which also sets how many run at once. Quicklooks go to the front of the queue.
+Delay fit and sensitivity read the runs picked on their cards (Delay fit also has Fit new and Refit all); Delay
+comparison plots every delay fit. Reports wait in a queue shared across sets, managed from the Queue button in the
+header, which also sets how many run at once. Quicklooks go to the front of the queue.
 Every finished job is listed on the Job history page (`jobs/`, job_history.py).
 
 The Calibration browser page (`sets/`, calibration_browser.py) lists every set in `<db>/calibration_sets.xlsx`,
@@ -37,9 +38,10 @@ from mccs_data_qa.reports.ui.calsets import (
     CHOICE_LABELS,
     DEFAULT_ROOT,
     DELAY_CAL,
+    FIT_ALL,
+    FIT_NEW,
     INDENTED,
     INFO,
-    MULTI_CAL,
     NEEDS_CAL,
     ONLY_WHEN,
     OPTIONAL_CAL,
@@ -86,7 +88,7 @@ from mccs_data_qa.reports.ui.calsets import (
 from mccs_data_qa.reports.ui.disk import read_json
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.jobs import QUEUES, Job, Run, ago, module_of, stop_all
-from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, Task
+from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, RunButton, Task
 from mccs_data_qa.reports.ui.ui_kit import (
     STATUS_COLOR,
     QueueView,
@@ -186,17 +188,23 @@ class CalibrationPage(ReportPage):
     def __init__(self):
         tasks = []
         for name, script in SCRIPTS.items():
-            multi, optional = name in MULTI_CAL, name in OPTIONAL_CAL
+            optional = name in OPTIONAL_CAL
+            fit, compare = name == 'delay_fit', name == 'delay_compare'
             tasks.append(
                 Task(
                     name, script, *INFO[name],
-                    picks='many' if multi else 'optional' if optional else 'one' if name in NEEDS_CAL else '',
-                    pick_label=('Calibration runs' if multi else 'Calibration run') + ' (optional)' * optional,
+                    picks='optional' if optional else 'one' if name in NEEDS_CAL else '',
+                    pick_label='Calibration run' + ' (optional)' * optional,
                     indent=name in INDENTED,
-                    compare=multi,
-                    compare_tip='Compare the delay fits of the calibration runs' if multi else '',
+                    compare=compare,
+                    compare_tip='Compare the delay fits of the calibration runs' if compare else '',
                     rerun_warn='It also replaces the cal files of this run that delay fit and sensitivity read.'
                     if name in CALIBRATION else '',
+                    buttons=(
+                        RunButton('Fit new', 'add_chart', (FIT_NEW,), 'Fit the calibration runs without a delay fit',
+                                  ask=False),
+                        RunButton('Refit all', 'replay', (FIT_ALL,), 'Fit every calibration run again'),
+                    ) if fit else (),
                     card=self.calibration_card if name == 'calibration' else None,
                 )
             )
@@ -306,7 +314,6 @@ class CalibrationPage(ReportPage):
 
     def card_extra(self, item: Path, task: Task, c: dict, d: Path):
         if task.name == 'calibration':
-            c['run_label'].set_text(f'Run: {d.name}')
             c['summary'].set_enabled(bool(cal_runs(item)))
 
     def report_notice(self, r: Run) -> str:
@@ -417,17 +424,7 @@ class CalibrationPage(ReportPage):
 
     def calibration_card(self, task: Task, c: dict):
         s = self.item
-        with ui.dialog() as dlg, ui.card().classes('w-[34rem] max-w-full'):
-            ui.label('Add a calibration run').classes('text-h6')
-            c['run_label'] = ui.label().classes('text-xs font-mono')
-            opts = ui.column().classes('w-full gap-1')
-            c['reason'] = ui.label().classes('text-xs text-orange-9')
-            with ui.row().classes('w-full justify-end'):
-                ui.button('Cancel', on_click=dlg.close).props('flat no-caps')
-                c['batch'] = ui.button(
-                    'Batch', icon='library_add', on_click=lambda: (dlg.close(), self.batch_dialog(task))[1]
-                ).props('flat no-caps').tooltip('Add this run to several sets')
-                c['run'] = ui.button(on_click=lambda: (dlg.close(), self.on_run(task))[1]).props('unelevated no-caps')
+        open_opts = self.options_dialog(task, c, 'Add a calibration run')
         self.cal_list()
         with ui.row().classes('w-full items-center gap-1'):
             c['summary'] = (
@@ -442,7 +439,7 @@ class CalibrationPage(ReportPage):
             ui.button('Import', icon='download', on_click=lambda: self.import_dialog(s)).props(
                 'flat dense no-caps'
             ).tooltip('Copy a calibration run from another set')
-            ui.button('Add cal', icon='add', on_click=lambda: (self.ensure_form(task, opts), dlg.open())).props(
+            ui.button('Add cal', icon='add', on_click=open_opts).props(
                 'unelevated dense no-caps'
             )
 

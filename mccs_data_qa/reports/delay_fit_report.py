@@ -4,7 +4,7 @@ Fits a delay and phase offset to each antenna and pol of every `{station}.cal` i
 calibration run folder written by run_stefcal.py or holo_suncal.py), writes the delay-model calibration
 as `{station}_delay.cal`, and plots the phase fits, the delay spectra and the delays at the antenna positions of the UVX files in
 --datadir. Each caldir gets its own report in `<outdir>/<caldir name>/`; `<outdir>/index.html`
-compares every run folder in outdir by station, or redirects to the only one.
+lists every run folder in outdir, or redirects to the only one. delay_compare.py plots the runs against each other.
 
 Usage:
     python -m mccs_data_qa.reports.delay_fit_report --caldir calibration/RUN1 calibration/RUN2 --datadir DIR --eb 'eb-*'
@@ -573,31 +573,38 @@ def _plot_station_runs(name: str, fits: dict, plotdir: Path) -> str:
     return stem
 
 
-def delay_fit_summary(outdir: str | Path) -> Path | None:
-    """Write `outdir/index.html` comparing the delay fits in outdir's run folders, or redirecting to the only one.
+def delay_fit_summary(fitdir: str | Path, outdir: str | Path | None = None, compare: bool = False) -> Path | None:
+    """Write `outdir/index.html` listing the delay fits in fitdir's run folders, or redirecting to the only one.
 
     Args:
-        outdir (str | Path): Output directory holding a folder of `{station}_delay.cal` per calibration run.
+        fitdir (str | Path): Folder holding a folder of `{station}_delay.cal` per calibration run.
+        outdir (str | Path): Where the page goes. (default: fitdir)
+        compare (bool): Also plot the runs against each other, by station and per pair of runs; slow for many runs.
 
     Returns:
         index_fn (Path): The page, or None (and no page) if there are no runs.
     """
-    outdir = Path(outdir)
+    fitdir = Path(fitdir)
+    outdir = Path(outdir or fitdir)
+    outdir.mkdir(parents=True, exist_ok=True)
     index_fn = outdir / 'index.html'
-    run_dirs = [d for d in sorted(outdir.glob('*/')) if any(d.glob('*_delay.cal'))]
+    run_dirs = [d for d in sorted(fitdir.glob('*/')) if any(d.glob('*_delay.cal'))]
+
+    def link(run: str) -> str:
+        return Path(os.path.relpath(fitdir / run / 'index.html', outdir)).as_posix()
+
     if len(run_dirs) <= 1:
         if run_dirs:
-            write_redirect(index_fn, f'{run_dirs[0].name}/index.html')
+            write_redirect(index_fn, link(run_dirs[0].name))
         else:
             index_fn.unlink(missing_ok=True)
         return index_fn if run_dirs else None
     runs = {d.name: load_delay_fits(d) for d in run_dirs}
 
     plotdir = outdir / 'plots'
-    plotdir.mkdir(parents=True, exist_ok=True)
     stations = sorted({s for results in runs.values() for s in results}, key=station_key)
     rows = [
-        (s, f'<a href="{run}/index.html">{run}</a>', *_summary_row(s, results[s])[1:])
+        (s, f'<a href="{link(run)}">{run}</a>', *_summary_row(s, results[s])[1:])
         for s in stations
         for run, results in runs.items()
         if s in results
@@ -619,7 +626,7 @@ def delay_fit_summary(outdir: str | Path) -> Path | None:
             },
         )
 
-    def compare():
+    def pairs():
         # A sub-tab per reference run, with every other run against it
         tabs = []
         for i, ref in enumerate(runs):
@@ -639,12 +646,11 @@ def delay_fit_summary(outdir: str | Path) -> Path | None:
         ('Calibration runs', f'{len(runs)}: {", ".join(runs)}'),
         ('Stations', len(stations)),
     ]
-    tabs = [
-        ('summary', 'Summary', f'<div class="card"><h2>Delay fits per station and run</h2>{summary}</div>'),
-        guarded_tab('stations', 'By station', by_station),
-        guarded_tab('compare', 'Delay comparison', compare),
-    ]
-    write_report(index_fn, 'Delay Fit Comparison', info, tabs, show_version())
+    tabs = [('summary', 'Summary', f'<div class="card"><h2>Delay fits per station and run</h2>{summary}</div>')]
+    if compare:
+        plotdir.mkdir(exist_ok=True)
+        tabs += [guarded_tab('stations', 'By station', by_station), guarded_tab('compare', 'Delay comparison', pairs)]
+    write_report(index_fn, 'Delay Fit Comparison' if compare else 'Delay Fits', info, tabs, show_version())
     return index_fn
 
 
@@ -728,7 +734,7 @@ def main():
             results, rundir, positions=positions, title=f'Delay Fit Report: {run}', cli_args=vars(args)
         )
         print(f'Wrote {index_fn}')
-    # Compares every run fitted into outdir, including those from earlier runs of this script
+    # Lists every run fitted into outdir, including those from earlier runs of this script
     print(f'Wrote {delay_fit_summary(args.outdir)}')
 
 

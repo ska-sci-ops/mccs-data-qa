@@ -56,3 +56,28 @@ def test_batch_state(ui, tmp_path):
     assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('', False)
     ui.REPORTS.jobs.append(ui.report_job(a, 'delay_fit', [], ui.run_dir(a, 'delay_fit')))
     assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('Already queued or running.', True)
+
+
+def test_fit_picks(ui, tmp_path):
+    """Refit all reads every calibration run, Fit new those without a delay fit; a comparison waits for fits."""
+    a = make_set(ui, tmp_path, 'a', ['run1', 'run2'])
+    cal = ui.report_dir(a, 'calibration')
+    assert set(ui.cal_paths(a, [ui.FIT_ALL])) == {cal / 'run1', cal / 'run2'}
+    assert ui.unavailable(a, 'delay_compare') == 'Needs delay fits: run Delay fit first.'
+
+    fit = ui.report_dir(a, 'delay_fit') / 'run1'
+    fit.mkdir(parents=True)
+    (fit / 's8-1_delay.cal').touch()
+    assert ui.cal_paths(a, [ui.FIT_NEW]) == [cal / 'run2']
+    assert not ui.unavailable(a, 'delay_compare')
+
+    (ui.report_dir(a, 'delay_fit') / 'run2').mkdir()
+    (ui.report_dir(a, 'delay_fit') / 'run2' / 's8-1_delay.cal').touch()
+    assert ui.cal_paths(a, [ui.FIT_NEW]) == []
+    assert ui.form_error(a, 'delay_fit', [], []) == 'no calibration run to fit'
+
+    # A comparison waits for a queued delay fit of its set
+    compare = ui.report_job(a, 'delay_compare', [])
+    assert ui.cal_ready(compare)
+    ui.REPORTS.jobs.append(ui.report_job(a, 'delay_fit', [], caldirs=[cal / 'run1']))
+    assert not ui.cal_ready(compare)

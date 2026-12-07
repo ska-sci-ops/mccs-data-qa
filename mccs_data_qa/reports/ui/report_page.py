@@ -41,6 +41,17 @@ from mccs_data_qa.reports.ui.ui_kit import (
 )
 
 
+@dataclass(frozen=True)
+class RunButton:
+    """A card button that runs its task on a fixed set of runs, named for picked_dirs(), instead of the picked one."""
+
+    label: str
+    icon: str
+    names: tuple[str, ...]
+    tip: str
+    ask: bool = True  # Confirm before overwriting an existing report, as Run does
+
+
 @dataclass
 class Task:
     """A report script on the page, with its card.
@@ -52,6 +63,7 @@ class Task:
         compare: Opens on its comparison page: its Report button reads 'Compare'.
         compare_tip: Tooltip of that button.
         rerun_warn: Warning when a re-run overwrites a report.
+        buttons: Run buttons beside Run, each reading its own runs (e.g. delay fit's Fit new and Refit all).
         card: Builds a custom card body instead of the default buttons: card(task, c), where c is the card's
             widgets dict; it must add 'reason', 'run' and 'batch' (see ReportPage.reports()).
     """
@@ -67,6 +79,7 @@ class Task:
     compare: bool = False
     compare_tip: str = ''
     rerun_warn: str = ''
+    buttons: tuple[RunButton, ...] = ()
     card: Callable | None = None
 
     @property
@@ -111,7 +124,7 @@ class ReportPage:
         self.state, self.queue = state, queue
         self.tasks = {t.name: t for t in tasks}
         # A run picked on another page, else the latest
-        self.view = {'run': state.pop('show_run', None) or queue.latest(), 'state': None, 'loading': False, 'open': set()}
+        self.view = {'run': state.pop('show_run', None) or queue.latest(), 'state': None, 'loading': False}
         self.cards = {}  # Task name: dict of the card's live widgets
         self.runs = {}  # Run folder: last run on disk, read when first needed by a card
         self.formed = set()  # Cards whose options form is built (on first showing it)
@@ -491,10 +504,22 @@ class ReportPage:
                 ui.label('Loading options...').classes('text-xs')
                 self.view['loading'] = True  # tick() rebuilds the cards once the parsers are in
 
-    def toggle_options(self, task: Task, col):
-        self.view['open'] ^= {task.name}
-        self.ensure_form(task, col)
-        col.set_visibility(task.name in self.view['open'])
+    def options_dialog(self, task: Task, c: dict, title: str):
+        """A card's dialog: its options form, why it can't run, and Cancel, Batch and Run; returns its opener."""
+        with ui.dialog() as dlg, ui.card().classes('w-[34rem] max-w-full'):
+            ui.label(title).classes('text-h6')
+            c['run_label'] = ui.label().classes('text-xs font-mono')
+            opts = ui.column().classes('w-full gap-1')
+            c['reasons'].append(ui.label().classes('text-xs text-orange-9'))
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Cancel', on_click=dlg.close).props('flat no-caps')
+                c['batch'] = ui.button(
+                    'Batch', icon='library_add', on_click=lambda: (dlg.close(), self.batch_dialog(task))[1]
+                ).props('flat no-caps').tooltip(f'Queue with these options on several {self.items_noun}')
+                c['runs'].append(
+                    ui.button(on_click=lambda: (dlg.close(), self.on_run(task))[1]).props('unelevated no-caps')
+                )
+        return lambda: (self.ensure_form(task, opts), dlg.open())
 
     def picked(self, item: Path, c: dict) -> list[Path]:
         """Folders of the runs picked on a card, or []."""
@@ -522,7 +547,10 @@ class ReportPage:
                             badge = ui.badge().props('rounded')
                             mark = ui.badge().props('rounded text-color=primary')
                         ui.label(task.desc).classes('text-xs text-grey-7')
-                c = self.cards[task.name] = {'badge': badge, 'mark': mark, 'pick': None, 'report': None, 'log': None, 'opts': None}
+                c = self.cards[task.name] = {
+                    'badge': badge, 'mark': mark, 'pick': None, 'report': None, 'log': None, 'opts': None,
+                    'runs': [], 'reasons': [],
+                }
                 if task.picks:
                     multi = task.picks == 'many'
                     sel = c['pick'] = ui.select([], label=task.pick_label, multiple=multi).classes('w-full')
@@ -533,8 +561,9 @@ class ReportPage:
                     self.default_card(task, c)
 
     def default_card(self, task: Task, c: dict):
-        """Report and Log buttons, Options (a form shown on demand), Batch and Run."""
-        c['reason'] = ui.label().classes('text-xs text-orange-9')
+        """Report and Log buttons, Options (a dialog with the form, Batch and Run) and Run."""
+        open_opts = self.options_dialog(task, c, f'{task.title} options')
+        c['reasons'].append(ui.label().classes('text-xs text-orange-9'))
         with ui.row().classes('w-full items-center gap-1'):
             # A task reading several runs opens on its comparison page
             c['report'] = ui.button(
@@ -548,17 +577,18 @@ class ReportPage:
                 'Log', icon='terminal', on_click=lambda: self.show(self.run_for(self.card_dir(task)), self.t_log)
             ).props('flat dense no-caps')
         with ui.row().classes('w-full items-center gap-1'):
-            c['opts'] = ui.button('Options', icon='settings').props('flat dense no-caps color=grey-8')
+            c['opts'] = ui.button('Options', icon='settings', on_click=open_opts).props(
+                'flat dense no-caps color=grey-8'
+            )
             ui.space()
-            c['batch'] = ui.button('Batch', icon='library_add', on_click=lambda: self.batch_dialog(task)).props(
-                'flat dense no-caps'
-            ).tooltip(f'Queue with these options on several {self.items_noun}')
-            c['run'] = ui.button(on_click=lambda: self.on_run(task)).props('unelevated dense no-caps')
-        opts = ui.column().classes('w-full gap-1')
-        opts.set_visibility(task.name in self.view['open'])
-        if task.name in self.view['open']:
-            self.ensure_form(task, opts)
-        c['opts'].on_click(lambda: self.toggle_options(task, opts))
+            c['runs'].append(ui.button(on_click=lambda: self.on_run(task)).props('unelevated dense no-caps'))
+        if task.buttons:
+            with ui.row().classes('w-full items-center justify-end gap-1'):
+                c['buttons'] = [
+                    ui.button(b.label, icon=b.icon, on_click=lambda b=b: self.on_run(task, b))
+                    .props('outline dense no-caps').tooltip(b.tip)
+                    for b in task.buttons
+                ]
 
     def status_of(self, d: Path) -> tuple:
         """(run, status text, badge colour, busy) of the run in a folder."""
@@ -608,7 +638,10 @@ class ReportPage:
         enabled = batch_ok and not busy and not reason
         changed = sum(values[f.dest] != v for f, v in zip(fields, default_values(fields).values(), strict=True))
         mark = self.run_mark(task, d) if done and not busy else None
-        state = (status, color, note, start_now, enabled, batch_ok, done, r is not None, changed, d, mark)
+        # A run button is enabled as Run is, without the picked run, when it finds runs to read
+        can = task.module in PARSERS and not missing_required(fields, values) and not busy and not reason
+        buttons = tuple(can and bool(self.picked_dirs(item, list(b.names))) for b in task.buttons)
+        state = (status, color, note, start_now, enabled, batch_ok, done, r is not None, changed, d, mark, buttons)
         if state == c.get('state'):
             return
         c['state'] = state
@@ -618,16 +651,21 @@ class ReportPage:
             c['mark'].props(f'color={mark[1]}')
         c['badge'].set_text(status)
         c['badge'].props(f'color={color}')
-        c['reason'].set_text(note)
-        c['reason'].set_visibility(bool(note))
-        if start_now:
-            c['run'].set_text('Re-run' if done else 'Run')
-            c['run'].props(f'icon={"replay" if done else "play_arrow"}')
-        else:
-            c['run'].set_text('Queue re-run' if done else 'Queue')
-            c['run'].props('icon=playlist_add')
-        c['run'].set_enabled(enabled)
+        c['run_label'].set_text(f'Run: {d.name}')
+        for label in c['reasons']:
+            label.set_text(note)
+            label.set_visibility(bool(note))
+        for btn in c['runs']:
+            if start_now:
+                btn.set_text('Re-run' if done else 'Run')
+                btn.props(f'icon={"replay" if done else "play_arrow"}')
+            else:
+                btn.set_text('Queue re-run' if done else 'Queue')
+                btn.props('icon=playlist_add')
+            btn.set_enabled(enabled)
         c['batch'].set_enabled(batch_ok)
+        for btn, on in zip(c.get('buttons', ()), buttons, strict=False):
+            btn.set_enabled(on)
         if c['opts']:
             c['report'].set_enabled(done)
             c['log'].set_enabled(r is not None)
@@ -641,15 +679,17 @@ class ReportPage:
             body=f'This overwrites the existing report in {d.relative_to(item)}/.', warn=task.rerun_warn,
         )
 
-    async def on_run(self, task: Task):
+    async def on_run(self, task: Task, button: RunButton | None = None):
+        """Queue the card's task on the picked runs, or on a run button's."""
         s = self.item
         d = self.card_dir(task)
         fields, values = self.form(task)
-        argv, picked = self.form_argv(fields, values), self.picked(s, self.cards[task.name])
+        argv = self.form_argv(fields, values)
+        picked = self.picked_dirs(s, list(button.names)) if button else self.picked(s, self.cards[task.name])
         if err := self.form_error(s, task, argv, picked):
             ui.notify(f'Not queued: {err}', type='negative')
             return
-        if self.has_report(d) and not await self.confirm_rerun(s, task, d):
+        if (button is None or button.ask) and self.has_report(d) and not await self.confirm_rerun(s, task, d):
             return
         r = self.queue.add(self.make_job(s, task, argv, d, picked))
         if r:
