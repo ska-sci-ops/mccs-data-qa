@@ -60,6 +60,20 @@ SUMMARY_COLS = (
 )
 
 
+def check_channels(cal, name: str) -> None:
+    """Raise ValueError if the cal repeats a frequency, which `fit_delays()` can't fit (zero channel spacing).
+
+    Cal files made by the resume bug fixed in e409006 hold the first channel's frequency in every channel.
+    """
+    f = cal.gains.frequency.values
+    n = np.unique(f).size
+    if n < f.size:
+        raise ValueError(
+            f'{name}: {f.size} channels but only {n} distinct frequencies, so no delay can be fitted. '
+            'Likely made by the old resume bug: calibrate this set again (run_stefcal --reuse-cal redoes bad cals).'
+        )
+
+
 def pin_phase0(fit: dict, f: np.ndarray, min_coherence: float = DEFAULT_MIN_COHERENCE) -> dict:
     """Refit a `fit_delays()` result with the phase offset pinned to 0, i.e. g(f) = exp(2πi f τ / c).
 
@@ -142,6 +156,7 @@ def run_delay_fits(
     for fn in cal_files:
         name = Path(fn).stem
         cal = read_cal(fn)
+        check_channels(cal, fn)
         flags = _resolve_channel_flags(cal.gains.frequency.values * u.Hz, flag_freqs)
         fit = fit_delays(cal, flags, ref_ant=ref_ant, min_coherence=min_coherence, sigma_thr=sigma_thr)
         if zero_phase0:

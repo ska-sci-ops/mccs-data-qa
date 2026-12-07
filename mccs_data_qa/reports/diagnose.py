@@ -37,7 +37,7 @@ import astropy.units as u
 import numpy as np
 import pylab as plt
 from loguru import logger
-from mccs_data_qa.reports.delay_fit_report import _plot_delays, add_fit_args, parse_ref_ant, pin_phase0
+from mccs_data_qa.reports.delay_fit_report import _plot_delays, add_fit_args, check_channels, parse_ref_ant, pin_phase0
 from mccs_data_qa.reports.holo_suncal import DEFAULT_FREQ_MHZ, MIN_SUN_ALT, aperture_phase_range
 from mccs_data_qa.reports.report import (
     AA1_GRID,
@@ -545,6 +545,7 @@ def check_cal(cal, name, ants, ant_flags, thr, lim, fit_kwargs, zero_phase0, fla
     if cal.gains.sizes['frequency'] < 3:
         return out, stems
 
+    check_channels(cal, name)
     flags = _resolve_channel_flags(cal.gains.frequency.values * u.Hz, flag_freqs)
     fit = fit_delays(cal, flags, **fit_kwargs)
     if zero_phase0:
