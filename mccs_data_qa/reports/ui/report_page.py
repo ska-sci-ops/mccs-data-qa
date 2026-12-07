@@ -800,8 +800,10 @@ class ReportPage:
                         box.props('dense').set_enabled(not reason)
                         if not reason:
                             boxes[p] = box
-                        note = reason or (f'redo ({last})' if last else 're-run (overwrites)' if overwrites else '')
-                        ui.label(note).classes(f'text-xs {"text-orange-9" if reason else "text-grey-7"}')
+                        note = reason or (f'{last}: redo' if last else 're-run (overwrites)' if overwrites else '')
+                        # A run that didn't finish stands out from a routine re-run
+                        tone = 'text-orange-9' if reason else 'text-negative text-weight-bold' if last else 'text-grey-7'
+                        ui.label(note).classes(f'text-xs {tone}')
             with ui.row().classes('w-full justify-end'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
                 go = ui.button(icon='playlist_add', on_click=lambda: dialog.submit(True)).props('unelevated no-caps')

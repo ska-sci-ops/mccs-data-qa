@@ -570,8 +570,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         '--reuse-cal',
         action='store_true',
-        help='Resume: keep finished {station}.cal files in the run folder, and the channels already solved of '
-        'unfinished ones (assumes the same options)',
+        help='Resume: keep finished {station}.cal files in the run folder that have every channel of the sweep, '
+        'and the channels already solved of unfinished ones (assumes the same options)',
     )
     parser.add_argument(
         '--flag-freqs',

@@ -83,7 +83,6 @@ INFO = {
     ),
 }
 SET_ARGS = ('datadir', 'eb', 'outdir', 'caldir', 'delay_caldir', 'fitdir')  # Filled in from the selected set
-HIDDEN_ARGS = {'run_stefcal': ('reuse_cal',)}  # Not in a script's form: a re-run replaces its cal files
 # Form fields shown only for these --cal-model values
 CAL_MODEL_ONLY = {
     'sky_model': ('sun+sky', 'sky'),
@@ -224,7 +223,7 @@ def set_argv(job: ReportJob) -> list[str]:
 def report_form(name: str) -> tuple[list[Field], dict]:
     """Form fields of a report's script, without the set-derived ones, and their values. Its parser must be loaded."""
     script = SCRIPTS[name]
-    return form_state(module_of(script), SET_ARGS + HIDDEN_ARGS.get(script, ()))
+    return form_state(module_of(script), SET_ARGS)
 
 
 def form_argv(fields: list[Field], values: dict) -> list[str]:
