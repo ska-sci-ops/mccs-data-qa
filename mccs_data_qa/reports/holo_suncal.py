@@ -37,6 +37,7 @@ from mccs_data_qa.reports.report import (
     guarded,
     holo_run,
     input_parser,
+    obs_start,
     parse_flag_freqs,
     read_station,
 )
@@ -256,6 +257,7 @@ def holo_suncal(
         ('farfield', 'Beam pattern', errors + cluster_tabs('farfield', farfields)),
     ]
 
+    utc0, lst0 = obs_start(read_station(files[0], ignore_static_flags))
     index_fn = delay_fit_report(
         results,
         rundir,
@@ -263,6 +265,7 @@ def holo_suncal(
         extra_tabs=extra_tabs,
         title='Sun Holography Calibration Report',
         cli_args=cli_args,
+        info=[('UTC start', utc0), ('LST start', lst0)],
     )
     write_summary(outdir)
     return index_fn

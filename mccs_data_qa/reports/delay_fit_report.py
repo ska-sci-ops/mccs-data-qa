@@ -397,6 +397,7 @@ def delay_fit_report(
     extra_tabs: list | None = None,
     title: str = 'Delay Fit Report',
     cli_args: dict | None = None,
+    info: list | None = None,
 ) -> Path:
     """Plot the delay fits from `run_delay_fits()` and render the report page.
 
@@ -407,6 +408,7 @@ def delay_fit_report(
         extra_tabs (list): (id, label, html) tabs inserted after the delay tabs. (default: None)
         title (str): Page title.
         cli_args (dict): Command-line arguments for the Settings tab. (default: None)
+        info (list): (label, value) rows shown before the delay fit's own, e.g. 'UTC start'. (default: None)
 
     Returns:
         index_fn (Path): The generated index.html.
@@ -427,6 +429,7 @@ def delay_fit_report(
     f_all = np.concatenate([r['cal'].gains.frequency.values for r in results.values()]) / 1e6
     fits = [r['fit'] for r in results.values()]
     info = [
+        *(info or []),
         ('Calibrations', f'{len(results)}: {", ".join(results)}'),
         ('Frequency', f'{f_all.min():.1f}&ndash;{f_all.max():.1f} MHz'),
         (
