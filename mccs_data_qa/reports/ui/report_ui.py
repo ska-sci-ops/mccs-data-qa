@@ -41,6 +41,7 @@ from mccs_data_qa.reports.ui.calsets import (
     DELAY_CAL,
     FIT_ALL,
     FIT_NEW,
+    FITS_CAL,
     INDENTED,
     INFO,
     NEEDS_CAL,
@@ -249,11 +250,11 @@ class CalibrationPage(ReportPage):
             tasks.append(
                 Task(
                     name, script, *INFO[name],
-                    picks='optional' if optional else 'one' if name in NEEDS_CAL else '',
-                    pick_label='Calibration run' + ' (optional)' * optional,
+                    picks='optional' if optional else 'many' if compare else 'one' if name in NEEDS_CAL else '',
+                    pick_label='Calibration runs' if compare else 'Calibration run' + ' (optional)' * optional,
                     indent=name in INDENTED,
                     compare=compare,
-                    compare_tip='Compare the delay fits of the calibration runs' if compare else '',
+                    compare_tip='Compare the delay fits of the picked calibration runs' if compare else '',
                     rerun_warn='It also replaces the cal files of this run that delay fit and sensitivity read.'
                     if name in CALIBRATION else '',
                     buttons=(
@@ -344,8 +345,8 @@ class CalibrationPage(ReportPage):
         return calsets.cal_warning(item, values)
 
     def pick_options(self, item: Path, task: Task) -> list[str]:
-        # Finished calibration runs, newest first, then those going or queued; delay fit leaves out failed ones
-        runs = calsets.fit_runs(item) if task.name == 'delay_fit' else cal_runs(item) + cal_runs_coming(item)
+        # Finished calibration runs, newest first, then those going or queued; delay fit and comparison leave out failed ones
+        runs = calsets.fit_runs(item) if task.name in FITS_CAL else cal_runs(item) + cal_runs_coming(item)
         options = list(dict.fromkeys(x.name for x in runs))
         if task.name in DELAY_CAL:
             options += [f'delay_fit/{x.name}' for x in delay_fit_runs(item)]

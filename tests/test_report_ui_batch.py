@@ -59,28 +59,75 @@ def test_batch_state(ui, tmp_path):
 
 
 def test_fit_picks(ui, tmp_path):
-    """Refit all reads every calibration run, Fit new those without a delay fit; a comparison waits for fits."""
+    """Refit all reads every calibration run, Fit new those without a delay fit."""
     a = make_set(ui, tmp_path, 'a', ['run1', 'run2'])
     cal = ui.report_dir(a, 'calibration')
     assert set(ui.cal_paths(a, [ui.FIT_ALL])) == {cal / 'run1', cal / 'run2'}
-    assert ui.unavailable(a, 'delay_compare') == 'Needs delay fits: run Delay fit first.'
 
     fit = ui.report_dir(a, 'delay_fit') / 'run1'
     fit.mkdir(parents=True)
     (fit / 's8-1_delay.cal').touch()
     assert ui.cal_paths(a, [ui.FIT_NEW]) == [cal / 'run2']
-    assert not ui.unavailable(a, 'delay_compare')
 
     (ui.report_dir(a, 'delay_fit') / 'run2').mkdir()
     (ui.report_dir(a, 'delay_fit') / 'run2' / 's8-1_delay.cal').touch()
     assert ui.cal_paths(a, [ui.FIT_NEW]) == []
     assert ui.form_error(a, 'delay_fit', [], []) == 'no calibration run to fit'
 
-    # A comparison waits for a queued delay fit of its set
-    compare = ui.report_job(a, 'delay_compare', [])
+
+def test_compare_picks(ui, tmp_path):
+    """A comparison reads two or more picked calibration runs, whether or not they have a delay fit yet."""
+    one = make_set(ui, tmp_path, 'one', ['run1'])
+    assert ui.unavailable(one, 'delay_compare') == 'Needs two or more calibration runs to compare.'
+
+    a = make_set(ui, tmp_path, 'a', ['run1', 'run2'])
+    cal, fits = ui.report_dir(a, 'calibration'), ui.report_dir(a, 'delay_fit')
+    assert not ui.unavailable(a, 'delay_compare')  # Neither run has a delay fit: the comparison fits them
+    assert ui.form_error(a, 'delay_compare', [], [cal / 'run1']) == 'pick two or more calibration runs to compare'
+    assert ui.batch_state(a, 'delay_compare', {}, ['run1'])[0] == 'Pick two or more calibration runs.'
+    assert ui.batch_state(a, 'delay_compare', {}, ['run1', 'run2'])[0] == ''
+
+    # The script gets the picked calibration runs, and where their delay fits are (or go)
+    compare = ui.report_job(a, 'delay_compare', [], caldirs=[cal / 'run1', cal / 'run2'])
+    argv = compare.command_argv()
+    assert f'--fitdir={fits}' in argv
+    assert argv[argv.index('--caldir') + 1 :] == [str(cal / 'run1'), str(cal / 'run2')]
+    from mccs_data_qa.reports.ui.argparse_form import load_parser
+    from mccs_data_qa.reports.ui.jobs import module_of
+
+    load_parser(module_of(ui.SCRIPTS['delay_compare']))  # The script parses this argv: no error
+    assert ui.form_error(a, 'delay_compare', [], compare.caldirs) == ''
+
+    # It waits for a queued delay fit or calibration of a picked run, but not of another run, nor for itself
+    ui.REPORTS.jobs.append(compare)
+    assert ui.cal_ready(compare)
+    other = ui.report_job(a, 'delay_fit', [], caldirs=[cal / 'run3'])
+    ui.REPORTS.jobs.append(other)
     assert ui.cal_ready(compare)
     ui.REPORTS.jobs.append(ui.report_job(a, 'delay_fit', [], caldirs=[cal / 'run1']))
     assert not ui.cal_ready(compare)
+    ui.REPORTS.jobs[-1:] = [ui.report_job(a, 'calibration', [], cal / 'run2')]
+    assert not ui.cal_ready(compare)
+
+
+def test_compare_blocks_delay_fit_of_its_runs(ui, tmp_path):
+    """A delay fit can't start while a comparison that may write the same fits is running, and vice versa."""
+    from mccs_data_qa.reports.ui import jobs
+
+    a = make_set(ui, tmp_path, 'a', ['run1', 'run2', 'run3'])
+    cal = ui.report_dir(a, 'calibration')
+    compare = ui.report_job(a, 'delay_compare', [], caldirs=[cal / 'run1', cal / 'run2'])
+    live = jobs.Run(compare.dir, compare.script, [], 0.0, live=True, job=jobs.job_spec(compare))
+    ui.REPORTS.runs[compare.dir] = live
+    assert ui.run_now_blocked(ui.report_job(a, 'delay_fit', [], caldirs=[cal / 'run1'])) == (
+        'A running report uses its folders'
+    )
+    assert ui.run_now_blocked(ui.report_job(a, 'delay_fit', [], caldirs=[cal / 'run3'])) == ''
+
+    live.live = False
+    fit = ui.report_job(a, 'delay_fit', [], caldirs=[cal / 'run3'])
+    ui.REPORTS.runs[fit.dir] = jobs.Run(fit.dir, fit.script, [], 0.0, live=True, job=jobs.job_spec(fit))
+    assert ui.run_now_blocked(compare) == 'A running report uses its folders'  # A live delay fit holds delay_fit/
 
 
 def test_fit_skips_failed_cal(ui, tmp_path):

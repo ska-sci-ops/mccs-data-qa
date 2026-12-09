@@ -585,13 +585,16 @@ def _plot_station_runs(name: str, fits: dict, plotdir: Path) -> str:
     return stem
 
 
-def delay_fit_summary(fitdir: str | Path, outdir: str | Path | None = None, compare: bool = False) -> Path | None:
+def delay_fit_summary(
+    fitdir: str | Path, outdir: str | Path | None = None, compare: bool = False, runs: list[str] | None = None
+) -> Path | None:
     """Write `outdir/index.html` listing the delay fits in fitdir's run folders, or redirecting to the only one.
 
     Args:
         fitdir (str | Path): Folder holding a folder of `{station}_delay.cal` per calibration run.
         outdir (str | Path): Where the page goes. (default: fitdir)
         compare (bool): Also plot the runs against each other, by station and per pair of runs; slow for many runs.
+        runs (list): Names of the run folders to list, in this order. (default: every run folder with a fit)
 
     Returns:
         index_fn (Path): The page, or None (and no page) if there are no runs.
@@ -600,7 +603,8 @@ def delay_fit_summary(fitdir: str | Path, outdir: str | Path | None = None, comp
     outdir = Path(outdir or fitdir)
     outdir.mkdir(parents=True, exist_ok=True)
     index_fn = outdir / 'index.html'
-    run_dirs = [d for d in sorted(fitdir.glob('*/')) if any(d.glob('*_delay.cal'))]
+    run_dirs = [fitdir / r for r in runs] if runs is not None else sorted(fitdir.glob('*/'))
+    run_dirs = [d for d in run_dirs if any(d.glob('*_delay.cal'))]
 
     def link(run: str) -> str:
         return Path(os.path.relpath(fitdir / run / 'index.html', outdir)).as_posix()
@@ -661,6 +665,8 @@ def delay_fit_summary(fitdir: str | Path, outdir: str | Path | None = None, comp
     tabs = [('summary', 'Summary', f'<div class="card"><h2>Delay fits per station and run</h2>{summary}</div>')]
     if compare:
         plotdir.mkdir(exist_ok=True)
+        for png in plotdir.glob('*.png'):  # Left by a comparison of other runs
+            png.unlink()
         tabs += [guarded_tab('stations', 'By station', by_station), guarded_tab('compare', 'Delay comparison', pairs)]
     write_report(index_fn, 'Delay Fit Comparison' if compare else 'Delay Fits', info, tabs, show_version())
     return index_fn
@@ -703,6 +709,64 @@ def add_fit_args(p: argparse.ArgumentParser):
     )
 
 
+def fit_cal_runs(
+    caldirs: list[str | Path],
+    outdir: str | Path,
+    datadir: str | Path | None,
+    eb: str,
+    args: argparse.Namespace,
+    flag_freqs: list | None = None,
+    stations: str = 'all',
+) -> list[Path]:
+    """Fit delays to the `{station}.cal` files of each calibration run folder, with its report page.
+
+    Args:
+        caldirs (list): Calibration run folders; each run is fitted into `outdir/<its name>/`.
+        outdir (str | Path): Delay fit folder.
+        datadir (str | Path): Folder of UVX station files, for the antenna positions in the report; None for none.
+        eb (str): Glob pattern for the station files in datadir.
+        args (argparse.Namespace): The add_fit_args() options; all of them are shown in each report's Settings tab.
+        flag_freqs (list): MHz ranges to leave out, from parse_flag_freqs().
+        stations (str): Stations to fit, as --stations.
+
+    Returns:
+        index_fns (list): Each run's report page.
+
+    Raises:
+        ValueError: if a run folder has no .cal files of the stations.
+    """
+    sel = parse_stations(stations)
+    files = {}
+    for d in caldirs:
+        found = sorted(glob.glob(os.path.join(glob.escape(str(d)), '*.cal')), key=station_key)
+        found = [f for f in found if sel is None or Path(f).stem in sel]
+        if not found:
+            raise ValueError(f'No .cal files in {d}; run run_stefcal.py first')
+        files[Path(d).name] = found
+    uvx = sorted(glob.glob(os.path.join(glob.escape(str(datadir)), f'{eb}.uvx'))) if datadir else []
+    positions = antenna_positions(uvx)
+
+    index_fns = []
+    for run, run_files in files.items():
+        rundir = Path(outdir) / run
+        rundir.mkdir(parents=True, exist_ok=True)
+        results = run_delay_fits(
+            run_files,
+            rundir,
+            flag_freqs,
+            parse_ref_ant(args.ref_ant),
+            args.min_coherence,
+            args.sigma_thr,
+            args.zero_phase0,
+        )
+        index_fn = delay_fit_report(
+            results, rundir, positions=positions, title=f'Delay Fit Report: {run}', cli_args=vars(args)
+        )
+        print(f'Wrote {index_fn}')
+        index_fns.append(index_fn)
+    return index_fns
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Command-line argument parser."""
     p = input_parser(__doc__, outdir='delay_fit', static_flags=False)
@@ -719,33 +783,10 @@ def main():
     flag_freqs = parse_flag_freqs(p, args.flag_freqs)
     if len({Path(d).name for d in args.caldir}) < len(args.caldir):
         p.error(f'Each --caldir needs a different folder name: {args.caldir}')
-    cal_files = {
-        Path(d).name: sorted(glob.glob(os.path.join(glob.escape(d), '*.cal')), key=station_key)
-        for d in args.caldir
-    }
-    if sel := parse_stations(args.stations):
-        cal_files = {run: [f for f in files if Path(f).stem in sel] for run, files in cal_files.items()}
-    empty = [d for d, files in zip(args.caldir, cal_files.values(), strict=True) if not files]
-    if empty:
-        p.error(f'No .cal files in {empty}; run run_stefcal.py first')
-    positions = antenna_positions(sorted(glob.glob(os.path.join(glob.escape(args.datadir), f'{args.eb}.uvx'))))
-
-    for run, files in cal_files.items():
-        rundir = Path(args.outdir) / run
-        rundir.mkdir(parents=True, exist_ok=True)
-        results = run_delay_fits(
-            files,
-            rundir,
-            flag_freqs,
-            parse_ref_ant(args.ref_ant),
-            args.min_coherence,
-            args.sigma_thr,
-            args.zero_phase0,
-        )
-        index_fn = delay_fit_report(
-            results, rundir, positions=positions, title=f'Delay Fit Report: {run}', cli_args=vars(args)
-        )
-        print(f'Wrote {index_fn}')
+    try:
+        fit_cal_runs(args.caldir, args.outdir, args.datadir, args.eb, args, flag_freqs, args.stations)
+    except ValueError as e:
+        p.error(str(e))
     # Lists every run fitted into outdir, including those from earlier runs of this script
     print(f'Wrote {delay_fit_summary(args.outdir)}')
 

@@ -44,7 +44,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
 
 
 DATE = re.compile(r'(\d{4})-(\d{2})-(\d{2})')
-GROUP_MIN = 5  # Folders a year, month or day needs to get its own section in the folder list
+GROUP_MIN = 1  # Folders a year, month or day needs to get its own section: 1, so every dated folder is in one
 
 
 def date_key(name: str, level: int) -> str | None:
@@ -56,7 +56,7 @@ def date_key(name: str, level: int) -> str | None:
 def date_groups(paths: list[Path], level: int = 0) -> list:
     """Nest sorted folders into (label, count, children) sections by year, then month, then day of their name.
 
-    Only a group of GROUP_MIN or more folders becomes a section; smaller ones, and undated folders, stay in place.
+    Every group of GROUP_MIN or more folders becomes a section; smaller ones, and undated folders, stay in place.
     A section holding just one section is replaced by it, so a year all in one month shows only the month.
     """
     out = []

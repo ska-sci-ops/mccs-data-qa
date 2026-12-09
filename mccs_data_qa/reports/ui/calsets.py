@@ -4,7 +4,8 @@ A calibration set is a folder holding `calibration_set.yaml` and one UVX sweep p
 to `<set>/reports/<name>/`, along with its log. Each calibration run (a stefcal option combination, or Sun
 holography) goes in its own folder `<set>/reports/calibration/<run>/`, with the `{station}.cal` files that the
 delay fit and sensitivity reports read; `reports/calibration/index.html` compares the runs. Delay fit writes
-`reports/delay_fit/<run>/`, and Delay comparison plots those fits against each other in `reports/delay_compare/`.
+`reports/delay_fit/<run>/`, and Delay comparison plots the fits of the calibration runs picked on its card against
+each other in `reports/delay_compare/`, first fitting any picked run that has no delay fit yet.
 
 Reports run from REPORTS, a queue shared across sets, as many at once as its Queue menu setting allows; quicklooks go
 to its front, and reports that read calibration runs wait for them. Conversions and database updates run from TOOLS,
@@ -56,7 +57,8 @@ SCRIPTS = {
     'diagnose': 'diagnose',
 }
 CALIBRATION = ('calibration', 'holo_suncal')  # Write a calibration run folder in reports/calibration/
-NEEDS_CAL = ('delay_fit', 'sensitivity')  # Read the {station}.cal files of calibration runs
+NEEDS_CAL = ('delay_fit', 'delay_compare', 'sensitivity')  # Read the {station}.cal files of calibration runs
+FITS_CAL = ('delay_fit', 'delay_compare')  # Write delay fits, to `delay_fit/<run>` per calibration run read
 OPTIONAL_CAL = ('diagnose',)  # Can read a calibration run, if one is picked
 FIT_NEW, FIT_ALL = 'new', 'all'  # Delay fit's Fit new (runs without a fit) and Refit all (every run)
 DELAY_CAL = ('sensitivity',)  # Can also read a delay fit run, with its calibration run's amplitudes
@@ -69,7 +71,11 @@ INFO = {
     'quicklook': ('visibility', 'Quicklook', 'Calibrates one channel; all-sky images and station comparison.'),
     'calibration': ('tune', 'Calibration', 'Stefcal on every channel; writes the {station}.cal files.'),
     'delay_fit': ('timeline', 'Delay fit', 'Fits delays to the gain phases of the calibration runs.'),
-    'delay_compare': ('compare', 'Delay comparison', 'Plots the delay fits of the calibration runs against each other.'),
+    'delay_compare': (
+        'compare',
+        'Delay comparison',
+        'Plots the delay fits of the picked calibration runs against each other; fits any without one first.',
+    ),
     'holo_suncal': (
         'wb_sunny',
         'Sun holography',
@@ -235,36 +241,43 @@ def form_error(setdir: Path, name: str, argv: list[str], caldirs: list[Path]) ->
     """argparse's error for a report's argv with the set's arguments added, as the queue will run it, or ''."""
     if name == 'delay_fit' and not caldirs:
         return 'no calibration run to fit'
-    if name == 'delay_fit' and (failed := [d.name for d in caldirs if failed_cal(d)]):
+    if name == 'delay_compare' and len(caldirs) < 2:
+        return 'pick two or more calibration runs to compare'
+    if name in FITS_CAL and (failed := [d.name for d in caldirs if failed_cal(d)]):
         return f'calibration run {", ".join(failed)} failed QA'
     job = report_job(setdir, name, argv, run_dir(setdir, name), caldirs)
     return argv_error(PARSERS[module_of(SCRIPTS[name])], job.command_argv())
 
 
 
+def _fits(job: ReportJob) -> set[Path]:
+    """`delay_fit/<run>` per calibration run a delay fit or comparison reads."""
+    return {report_dir(job.set, 'delay_fit') / d.name for d in job.caldirs} if job.name in FITS_CAL else set()
+
+
 def _writes(job: ReportJob) -> set[Path]:
-    """Run folders a queued job will write: its own, and for a delay fit, `delay_fit/<run>` per run read."""
-    if job.name == 'delay_fit':
-        return {job.dir} | {report_dir(job.set, 'delay_fit') / d.name for d in job.caldirs}
-    return {job.dir}
+    """Run folders a job will write: its own, and for a delay fit or comparison, `delay_fit/<run>` per run read.
+
+    A comparison writes only the fits it is missing, but might write any of them.
+    """
+    return {job.dir} | _fits(job)
 
 
 def _reads(job: ReportJob) -> set[Path]:
-    """Calibration (or delay fit) run folders a job reads."""
-    if job.name == 'delay_compare':
-        return {report_dir(job.set, 'delay_fit')}
+    """Calibration (or delay fit) run folders a job reads; a comparison also reads its runs' delay fits."""
     # A delay fit run is read with the calibration run of the same name, see set_argv()
-    return set(job.caldirs) | {
+    return set(job.caldirs) | (_fits(job) if job.name == 'delay_compare' else set()) | {
         report_dir(job.set, 'calibration') / d.name for d in job.caldirs if d.parent.name == 'delay_fit'
     }
 
 
 def cal_ready(job: ReportJob) -> bool:
-    """Whether the calibration runs a job reads are done, and no queued job will rewrite them."""
+    """Whether the calibration runs a job reads are done, and no other queued job will rewrite them."""
     reads = _reads(job)
     if job.name not in NEEDS_CAL and not reads:
         return True
-    pending = set().union(*map(_writes, REPORTS.jobs))
+    # Not the job itself: a comparison writes the delay fits it reads
+    pending = set().union(*(_writes(j) for j in REPORTS.jobs if j is not job))
     has_cals = bool(job.caldirs) or job.name not in NEEDS_CAL
     return has_cals and all(has_cal_files(d) for d in job.caldirs) and not reads & pending
 
@@ -274,10 +287,19 @@ def run_now_blocked(job: ReportJob) -> str:
     if not cal_ready(job):
         return 'Waits for calibration'
     live = {r.dir for r in REPORTS.live()}
+    # The delay fits a running comparison may write, which aren't under its own folder
+    live |= set().union(*(_writes(j) for j in map(_live_job, REPORTS.live()) if j is not None))
     # A folder clashes if a live run writes it or a folder above it (e.g. delay_fit/ over delay_fit/<run>)
     if any(p in live or live & set(p.parents) for p in _writes(job) | _reads(job)):
         return 'A running report uses its folders'
     return ''
+
+
+def _live_job(r: Run) -> ReportJob | None:
+    """The report job a run was started from, or None if it wasn't one (or ran before jobs were recorded)."""
+    if not r.job or 'set' not in r.job:
+        return None
+    return job_from_spec(r.job)
 
 
 def _after_run(r: Run):
@@ -647,8 +669,8 @@ def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
         return 'One integration per channel: needs two for difference images.'
     if name in NEEDS_CAL and not cal_coming(setdir):
         return 'Needs a calibration run: run Calibration or Sun holography first.'
-    if name == 'delay_compare' and not (delay_fit_runs(setdir) or fit_coming(setdir)):
-        return 'Needs delay fits: run Delay fit first.'
+    if name == 'delay_compare' and len(fit_runs(setdir)) < 2:
+        return 'Needs two or more calibration runs to compare.'
     if name in DAY_ONLY and is_daytime(setdir) is False:
         return 'Night-time data: needs the Sun up.'
     if values and 'cal_model' in values:
@@ -732,13 +754,14 @@ def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> 
     have |= {f'delay_fit/{x.name}' for x in delay_fit_runs(setdir)} if name in DELAY_CAL else set()
     missing = [n for n in cal_names if n not in have]
     paths = [] if missing else cal_paths(setdir, cal_names)
-    failed = [x.name for x in paths if failed_cal(x)] if name == 'delay_fit' else []
+    failed = [x.name for x in paths if failed_cal(x)] if name in FITS_CAL else []
     # A calibration killed part-way can still hold some stations' cal files
     cut = [f'{x.name} ({u})' for x in paths if x not in coming and (u := unfinished(x))]
     busy = REPORTS.position(d) or (d in REPORTS.runs and REPORTS.runs[d].live)
     reason = (
         unavailable(setdir, name, values)
         or ('No calibration run picked.' if name in NEEDS_CAL and not cal_names else '')
+        or ('Pick two or more calibration runs.' if name == 'delay_compare' and len(cal_names) < 2 else '')
         or (f'No calibration run {", ".join(missing)}.' if missing else '')
         or (f'Calibration run {", ".join(failed)} failed QA.' if failed else '')
         or (f'Calibration run {", ".join(cut)} did not finish.' if cut else '')
@@ -866,12 +889,6 @@ def importable_sets(setdir: Path) -> dict[str, list[str]]:
         (p for p in setdir.parent.iterdir() if (p / SET_YAML).exists()), key=lambda p: station_key(p.name)
     )
     return {str(p): names for p in sets if p != setdir and (names := [d.name for d in cal_runs(p)])}
-
-
-def fit_coming(setdir: Path) -> bool:
-    """Whether a delay fit of the set is going or queued."""
-    d = report_dir(setdir, 'delay_fit')
-    return any(r.dir == d for r in REPORTS.live()) or any(j.dir == d for j in REPORTS.jobs)
 
 
 def cal_coming(setdir: Path) -> bool:

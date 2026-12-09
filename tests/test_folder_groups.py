@@ -9,21 +9,26 @@ def names(groups):
 
 
 def test_date_groups():
-    """ Year, month and day sections only for 5+ folders; small groups, undated and other prefixes stay flat. """
+    """ Every dated folder goes in a year, month and day section, however few share it; undated ones stay flat. """
     day = [f'set_2025-04-05_{i}' for i in range(5)]
-    small = [f'set_2025-04-06_{i}' for i in range(4)]
+    small = [f'set_2025-04-06_{i}' for i in range(2)]
     other = ['set_2025-05-01_1']
     runs = [f'run_2025-04-05_{i}' for i in range(3)]
     paths = [Path(n) for n in ['misc', *runs, *day, *small, *other]]
 
     assert names(date_groups(paths)) == [
         'misc',
-        *runs,  # Same date as the sets, but too few runs for a section
-        ('set_2025', 10, [
-            ('set_2025-04', 9, [('set_2025-04-05', 5, day), *small]),
-            *other,
+        ('run_2025-04-05', 3, runs),  # Same date as the sets, but another prefix: its own section
+        ('set_2025', 8, [
+            ('set_2025-04', 7, [('set_2025-04-05', 5, day), ('set_2025-04-06', 2, small)]),
+            ('set_2025-05-01', 1, other),  # A month with one day shows the day alone
         ]),
     ]
+
+
+def test_single_set_gets_a_section():
+    """ A set alone on its date still gets a section, so the list is grouped by date throughout. """
+    assert names(date_groups([Path('set_2025-01-23_053')])) == [('set_2025-01-23', 1, ['set_2025-01-23_053'])]
 
 
 def test_single_section_collapses():
