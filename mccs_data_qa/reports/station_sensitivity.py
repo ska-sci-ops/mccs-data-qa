@@ -6,7 +6,8 @@ from --caldir. Channels flagged in the cal are left out. With --delay-caldir, th
 delay model of a delay fit run (delay_fit_report.py) instead, with the amplitudes of --caldir.
 
 Steps (run any subset with --steps):
-    image  Healpix images at t=0 and t=1 and their difference, write `{station}_hpx_*.h5`.
+    image  Healpix images at t=0 and t=1 and their difference, write `{station}_hpx_*.h5`. Only sens reads
+           them; --delete-images deletes each station's once its sens step is done, as they are large.
     check  Noise-injection test of the Stokes I, Q, U, V noise prediction on the first station.
     sens   Element and station SEFD per pol and Stokes I, Q, U, V from the Jones AEP (Sutinjo et al.
            2022), at zenith and 45 deg from zenith on the X-Y diagonal, write
@@ -414,6 +415,25 @@ def run_image(aa: ApertureArray, prefix: str, nside: int = NSIDE_SIM):
         write_img(hpx[-1], f'{prefix}_hpx_t{t}.h5')
     write_img(hpx[0] - hpx[1], f'{prefix}_hpx_diff.h5')
     logger.info(f'[image] {aa.name}: wrote {prefix}_hpx_{{t0,t1,diff}}.h5')
+
+
+HPX_SUFFIXES = ('_hpx_t0.h5', '_hpx_t1.h5', '_hpx_diff.h5')  # The image step's files, per station
+
+
+def delete_images(prefix: str) -> int:
+    """Delete a station's image step files (see HPX_SUFFIXES), once the sens step has read them.
+
+    Returns:
+        n_bytes (int): Size of the files deleted.
+    """
+    n_bytes = 0
+    for suffix in HPX_SUFFIXES:
+        fn = prefix + suffix
+        if os.path.exists(fn):
+            n_bytes += os.path.getsize(fn)
+            os.remove(fn)
+    logger.info(f'[sens] deleted {os.path.basename(prefix)}_hpx_{{t0,t1,diff}}.h5 ({n_bytes / 2**30:.2f} GiB)')
+    return n_bytes
 
 
 def run_check(aa: ApertureArray, n_real: int = 10, seed: int = 42, nside: int = NSIDE_SIM):
@@ -1148,6 +1168,9 @@ def process_station(fname: str, key: str, args: argparse.Namespace, first: bool)
             run_check(aa, nside=args.nside)
         if 'sens' in args.steps:
             run_sens(aa, args.sky_model, prefix, args.nside)
+            # Only after sens succeeded, so a failed run can be redone without the image step
+            if args.delete_images:
+                delete_images(prefix)
         del aa
         release()
 
@@ -1170,6 +1193,12 @@ def build_parser() -> argparse.ArgumentParser:
         help='Stations to exclude, e.g. --flag s8-1 s9-2',
     )
     p.add_argument('--n-jobs', type=int, default=4, help='Stations processed in parallel (~3 GB RAM each)')
+    p.add_argument(
+        '--delete-images',
+        action='store_true',
+        help="Delete each station's {station}_hpx_*.h5 images once the sens step has read them, as they are "
+        'large; a later sens-only run then needs the image step again',
+    )
     p.add_argument(
         '--zoom-ymin', type=float, default=500, help='Lower y-limit floor for zoomed SEFD_I plots (Jy)'
     )
@@ -1236,7 +1265,7 @@ def main():
         if args.delay_caldir:
             require(args.delay_caldir, ('_delay.cal',), 'run delay_fit_report.py first')
     if 'sens' in steps and 'image' not in steps:
-        require(args.outdir, ('_hpx_t0.h5', '_hpx_t1.h5', '_hpx_diff.h5'), 'add the image step')
+        require(args.outdir, HPX_SUFFIXES, 'add the image step (a run with --delete-images deletes them)')
     if {'plot', 'html'} & steps and 'sens' not in steps:
         require(args.outdir, ('_sensitivity.hkl',), 'add the sens step')
     logger.info(f'Using {len(flist)} stations: {stations}')
