@@ -46,7 +46,7 @@ from ska_ost_low_uv.io import read_cal, write_cal
 from ska_ost_low_uv.parallelize import run_in_parallel, task
 from ska_ost_low_uv.postx import ApertureArray
 
-DEFAULT_FREQ_MHZ = 250.0
+DEFAULT_FREQ_MHZ = 160.0  # MHz; clear of the 240-270 MHz milsat band
 MIN_SUN_ALT = 20  # deg; below this the Sun no longer dominates the diffuse sky in every channel
 PHASE_RANGES = (5, 10, 15, 30, 45, 90, 180)  # deg; aperture phase colour scales to choose from
 # m; JishnuCal baseline cut against the diffuse sky. Longer cuts bias the gain amplitudes, as central antennas
