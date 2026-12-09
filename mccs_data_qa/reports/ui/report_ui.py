@@ -311,6 +311,9 @@ class CalibrationPage(ReportPage):
     def runs_of(self, item: Path) -> list[Path]:
         return calsets.set_runs(item)
 
+    def task_runs(self, item: Path, task: Task) -> list[Path]:
+        return calsets.holo_runs(item) if task.name == 'holo_suncal' else []
+
     def run_name(self, d: Path) -> str:
         return run_name(d)
 

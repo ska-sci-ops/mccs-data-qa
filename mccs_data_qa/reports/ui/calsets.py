@@ -399,6 +399,18 @@ def is_holo_run(d: Path) -> bool:
     return d.parent == base.parent and (d.name == base.name or d.name.startswith(f'{base.name}_'))
 
 
+def holo_runs(setdir: Path) -> list[Path]:
+    """Sun holography run folders of a set the UI can show (a live run, a run.json or a report), newest first."""
+    d = report_dir(setdir, 'holo_suncal')
+    if not d.is_dir():
+        return []
+    runs = [
+        p for p in d.iterdir()
+        if is_holo_run(p) and (p in REPORTS.runs or has_report(p) or (p / 'run.json').exists())
+    ]
+    return sorted(runs, key=started_at, reverse=True)
+
+
 def report_ran(setdir: Path, name: str) -> bool:
     """Whether a set has a report page for a report; for holo_suncal, from any of its runs."""
     if name == 'holo_suncal':

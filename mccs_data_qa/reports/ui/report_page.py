@@ -214,6 +214,11 @@ class ReportPage:
         """Run folders of an item, for the run picker."""
         return []
 
+    def task_runs(self, item: Path, task: Task) -> list[Path]:
+        """Run folders of a task on an item, newest first, for a task whose options choose among several folders
+        (e.g. Sun holography's --eep). Empty for a task with one folder."""
+        return []
+
     def run_name(self, d: Path) -> str:
         """Name of a run folder in the run picker, e.g. '<task>/<run>'."""
         return d.name
@@ -419,7 +424,8 @@ class ReportPage:
 
     def open_report(self, item: Path, task: Task):
         self.browse(item)
-        self.show(self.run_for(self.run_dir(item, task, None)), self.t_report)
+        # The folder list's icon is shown for any run of the task, not just the one its default options name
+        self.show(self.run_for(self.shown_dir(item, task, self.run_dir(item, task, None))), self.t_report)
 
     async def show_table(self):
         """Open the folder's item table, its rows read fresh (slow for many items, so in a thread)."""
@@ -558,6 +564,17 @@ class ReportPage:
         """Run folder of a card's task with its current options."""
         return self.run_dir(self.item, task, self.form(task)[1] if task.module in PARSERS else None)
 
+    def shown_dir(self, item: Path, task: Task, d: Path) -> Path:
+        """Run folder that a task's Report and Log buttons open: `d`, the one its options name, or if that was
+        never run, the item's newest other run of the task (e.g. a Sun holography run with another --eep)."""
+        if d in self.queue.runs or self.has_report(d) or (d / 'run.json').exists():
+            return d
+        return next(iter(self.task_runs(item, task)), d)
+
+    def show_task(self, task: Task, tab):
+        """Show the card's task's run (see shown_dir()) in a tab."""
+        self.show(self.run_for(self.shown_dir(self.item, task, self.card_dir(task))), tab)
+
     def ensure_form(self, task: Task, box):
         """Build a card's options form the first time it is shown: building them all on every item click is slow."""
         if task.name in self.formed:
@@ -635,13 +652,13 @@ class ReportPage:
             c['report'] = ui.button(
                 'Compare' if task.compare else 'Report',
                 icon='compare' if task.compare else 'article',
-                on_click=lambda: self.show(self.run_for(self.card_dir(task)), self.t_report),
+                on_click=lambda: self.show_task(task, self.t_report),
             ).props('flat dense no-caps')
             if task.compare_tip:
                 c['report'].tooltip(task.compare_tip)
-            c['log'] = ui.button(
-                'Log', icon='terminal', on_click=lambda: self.show(self.run_for(self.card_dir(task)), self.t_log)
-            ).props('flat dense no-caps')
+            c['log'] = ui.button('Log', icon='terminal', on_click=lambda: self.show_task(task, self.t_log)).props(
+                'flat dense no-caps'
+            )
         with ui.row().classes('w-full items-center gap-1'):
             c['opts'] = ui.button('Options', icon='settings', on_click=open_opts).props(
                 'flat dense no-caps color=grey-8'
@@ -688,6 +705,10 @@ class ReportPage:
         r, status, color, busy = self.status_of(d)
         status, color = self.card_status(item, task, d, status, color)
         done = self.has_report(d)
+        # Report and Log open another run of the task when the options' own folder was never run
+        shown = self.shown_dir(item, task, d)
+        if shown != d:
+            status, color = f'not run; showing {shown.name}', 'grey-7'
         fields, values = self.form(task) if task.module in PARSERS else ([], {})
         reason = self.unavailable(item, task, values)
         note = reason or self.warning(item, task, values)
@@ -707,7 +728,7 @@ class ReportPage:
         # A run button is enabled as Run is, without the picked run, when it finds runs to read
         can = task.module in PARSERS and not missing_required(fields, values) and not busy and not reason
         buttons = tuple(can and bool(self.picked_dirs(item, list(b.names))) for b in task.buttons)
-        state = (status, color, note, start_now, enabled, batch_ok, done, r is not None, changed, d, mark, buttons)
+        state = (status, color, note, start_now, enabled, batch_ok, done, r is not None, changed, d, mark, buttons, shown)
         if state == c.get('state'):
             return
         c['state'] = state
@@ -733,8 +754,8 @@ class ReportPage:
         for btn, on in zip(c.get('buttons', ()), buttons, strict=False):
             btn.set_enabled(on)
         if c['opts']:
-            c['report'].set_enabled(done)
-            c['log'].set_enabled(r is not None)
+            c['report'].set_enabled(self.has_report(shown))
+            c['log'].set_enabled(r is not None or shown != d)
             c['opts'].set_text(f'Options ({changed} changed)' if changed else 'Options')
         self.card_extra(item, task, c, d)
 

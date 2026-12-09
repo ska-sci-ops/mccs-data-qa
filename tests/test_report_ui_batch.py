@@ -126,3 +126,48 @@ def test_batch_redoes_unfinished(ui, tmp_path):
     # Queued again, it will be readable
     ui.REPORTS.jobs.append(ui.report_job(a, 'calibration', [], cal / 'cut'))
     assert ui.batch_state(a, 'delay_fit', {}, ['cut']) == ('', False, 'interrupted')
+
+
+def write_run(d, started, report=True):
+    """A run folder as the UI leaves it: run.json, and index.html if it finished."""
+    import json
+
+    d.mkdir(parents=True)
+    (d / 'run.json').write_text(json.dumps({'script': 'holo_suncal', 'argv': [], 'started': started, 'returncode': 0}))
+    if report:
+        (d / 'index.html').touch()
+
+
+def test_holo_runs(ui, tmp_path):
+    s = make_set(ui, tmp_path, 's', ['sky_leakage'])  # A calibration run, not a holography one
+    assert ui.holo_runs(s) == []
+    cal = ui.report_dir(s, 'holo_suncal')
+    write_run(cal / 'sun-holography', 1.0)
+    write_run(cal / 'sun-holography_eep-feko', 2.0)
+    assert [d.name for d in ui.holo_runs(s)] == ['sun-holography_eep-feko', 'sun-holography']
+
+
+def test_shown_dir_falls_back_to_another_holo_run(ui, tmp_path):
+    """A set run only with --eep eep-feko: the Report button and folder icon open that run, not 'not run yet'."""
+    from types import SimpleNamespace
+
+    from mccs_data_qa.reports.ui.report_page import ReportPage
+
+    s = make_set(ui, tmp_path, 's')
+    feko = ui.report_dir(s, 'holo_suncal') / 'sun-holography_eep-feko'
+    write_run(feko, 1.0)
+    holo, delay = SimpleNamespace(name='holo_suncal'), SimpleNamespace(name='delay_fit')
+    page = SimpleNamespace(
+        queue=ui.REPORTS,
+        has_report=ui.has_report,
+        task_runs=lambda item, task: ui.holo_runs(item) if task.name == 'holo_suncal' else [],
+    )
+    base = ui.run_dir(s, 'holo_suncal')  # The default --eep none folder, never run
+    assert ReportPage.shown_dir(page, s, holo, base) == feko
+    assert ui.run_for(feko, 'holo_suncal').status == 'done'
+    # The options' own run wins once it exists
+    write_run(base, 2.0)
+    assert ReportPage.shown_dir(page, s, holo, base) == base
+    # A task with one folder keeps it, run or not
+    fit = ui.run_dir(s, 'delay_fit')
+    assert ReportPage.shown_dir(page, s, delay, fit) == fit
