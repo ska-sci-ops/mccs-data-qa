@@ -19,6 +19,7 @@ from loguru import logger
 from mccs_data_qa.reports.mccs_cal import (
     MCCS_CAL,
     MCCS_EEPS,
+    eep_files,
     is_grid_eep,
     mccs_cal_problem,
     mccs_calibrate_channel,
@@ -71,12 +72,13 @@ AA1_GRID = {f's{c}-{i}': (3, 6, r * 6 + i) for r, c in enumerate((8, 9, 10)) for
 def _beams() -> dict:
     """--beam choices, e.g. 'aep-harp': element pattern kwargs per packaged AEP and per $POSTX_EEP_DIR EEP.
 
-    EEP files are not packaged, so there are no EEP choices if $POSTX_EEP_DIR is unset.
+    EEP files are not packaged, so there are no EEP choices if $POSTX_EEP_DIR is unset. HEALPix EEP files are
+    offered by their stem, e.g. 'eep-feko_hpx' for ska_low_feko_hpx.h5.
     """
     aeps = [p.stem for p in Path(get_resource_path('postx/data/aeps')).glob('*.h5') if '_jones' not in p.stem]
-    eep_dir = os.environ.get(EEP_DIR_ENV)
-    # Gridded EEPs are MCCS-solver only (--mccs-eep gridded-*): the postx EEP beam reads spherical-harmonic files
-    eeps = [p.stem for p in Path(eep_dir).glob('*.h5') if not is_grid_eep(p)] if eep_dir else []
+    # Gridded EEPs are MCCS-solver only (--mccs-eep gridded-*): the postx EEP beam reads spherical-harmonic and
+    # HEALPix files
+    eeps = [p.stem for p in eep_files() if not is_grid_eep(p)]
     beams = {f'aep-{n.removeprefix("ska_low_")}': {'aep': n} for n in aeps}
     beams |= {f'eep-{n.removeprefix("ska_low_")}': {'eep': n} for n in eeps}
     return dict(sorted(beams.items()))
@@ -188,7 +190,8 @@ def base_parser(
             default='regular',
             help='EEPs for mccs-gsm and mccs-sun: regular: the solver\'s npz files from $EEP_PATH '
             f'({os.environ.get("EEP_PATH", "unset")}); compressed-<name>: spherical-harmonic <name>.h5, '
-            f'gridded-<name>: gridded <name>_grid.h5, both from ${EEP_DIR_ENV} ({os.environ.get(EEP_DIR_ENV, "unset")})',
+            f'gridded-<name>: gridded <name>_grid.h5, both from ${EEP_DIR_ENV} ({os.environ.get(EEP_DIR_ENV, "unset")}). '
+            'HEALPix EEP files are for --beam only',
         )
     add_suncal_args(cal)
     return p

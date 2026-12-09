@@ -101,6 +101,26 @@ def test_gridded_eeps(tmp_path, monkeypatch):
 
 
 
+def test_hpx_eeps_and_several_eep_dirs(tmp_path, monkeypatch):
+    # HEALPix EEPs (dataset "hpx") are postx-only, so not --mccs-eep choices; $POSTX_EEP_DIR may list folders
+    import h5py
+
+    a, b = tmp_path / 'a', tmp_path / 'b'
+    a.mkdir()
+    b.mkdir()
+    with h5py.File(a / 'ska_low_harp.h5', 'w') as h5:
+        h5['alm'] = np.zeros((1, 1, 1), 'int32')
+    with h5py.File(b / 'ska_low_feko_hpx.h5', 'w') as h5:
+        h5['hpx'] = np.zeros((1, 1, 1, 1), 'int32')
+    (b / 'ska_low_harp.h5').touch()  # shadowed by the first folder
+    monkeypatch.setenv('POSTX_EEP_DIR', f'{a}:{b}')
+    assert [p.parent for p in mccs_cal.eep_files()] == [b, a]
+    assert mccs_cal.eep_representation(b / 'ska_low_feko_hpx.h5') == 'hpx'
+    monkeypatch.setattr(mccs_cal, 'MCCS_EEPS', mccs_cal._mccs_eeps())
+    assert list(mccs_cal.MCCS_EEPS) == ['regular', 'compressed-harp']
+    assert mccs_cal.eep_kwargs('compressed-harp')['eep_path'] == str(a)
+
+
 def test_eep_order_matches_antenna_names(tmp_path, monkeypatch):
     # .h5 EEPs by their coords/antenna_name (here reversed); regular npz EEPs by NPZ_EEP_ORDER
     import h5py

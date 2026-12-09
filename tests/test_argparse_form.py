@@ -2,8 +2,11 @@
 
 import argparse
 import importlib
+import os
 from pathlib import Path
 
+import h5py
+import numpy as np
 import pytest
 import yaml
 from ska_ost_low_uv.postx.aeps.eep_models import EEP_DIR_ENV
@@ -443,6 +446,17 @@ def test_report_beams(tmp_path, monkeypatch):
         assert not report.cal_args_problem('sky', 'solve', 'eep-feko')
         monkeypatch.setenv(EEP_DIR_ENV, str(tmp_path))
         assert 'ska_low_feko' in report.cal_args_problem('sky', 'solve', 'eep-feko')
+
+        # A HEALPix EEP file in a second folder is an --beam choice, not an --mccs-eep one
+        hpx_dir = tmp_path / 'hpx'
+        hpx_dir.mkdir()
+        with h5py.File(hpx_dir / 'ska_low_feko_hpx.h5', 'w') as h5:
+            h5['hpx'] = np.zeros((1, 1, 1, 1), 'int32')
+        monkeypatch.setenv(EEP_DIR_ENV, f'{eep_dir}{os.pathsep}{hpx_dir}')
+        importlib.reload(report)
+        assert list(report.BEAMS) == ['aep-feko', 'aep-harp', 'eep-feko', 'eep-feko_hpx', 'eep-harp']
+        assert report.BEAMS['eep-feko_hpx'] == {'eep': 'ska_low_feko_hpx'}
+        assert not report.cal_args_problem('sky', 'solve', 'eep-feko_hpx')
 
         monkeypatch.delenv(EEP_DIR_ENV)
         importlib.reload(report)

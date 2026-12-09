@@ -18,7 +18,12 @@ import numpy as np
 import pandas as pd
 from ska_ost_low_uv.datamodel.cal import UVXAntennaCal, create_uvx_antenna_cal
 from ska_ost_low_uv.io.mccs_cal import POL4, QA_KEYS
-from ska_ost_low_uv.postx.aeps.eep_models import EEP_DIR_ENV, eep_antenna_index
+from ska_ost_low_uv.postx.aeps.eep_models import (
+    EEP_DIR_ENV,
+    _eep_path,
+    eep_antenna_index,
+    eep_dirs,
+)
 
 with warnings.catch_warnings():
     # ska_sdp_datamodels.visibility raises a FutureWarning from xarray
@@ -40,23 +45,41 @@ NPZ_EEP_ORDER = Path(__file__).with_name('npz_eep_order.txt')
 EEP_DEFAULTS = {'EEP_FILE_NAME': 'HARP_SKALA41_randvogel_1m_256_elem_50ohm_', 'EEP_SUFFIX': '.npz'}
 
 
-def is_grid_eep(path) -> bool:
-    """Whether an EEP .h5 file is gridded (dataset "grid") rather than spherical-harmonic; False if unreadable."""
+def eep_representation(path) -> str:
+    """Representation of an EEP .h5 file by its main dataset: 'grid', 'hpx' (HEALPix maps) or 'shc' (spherical
+    harmonics, also for unreadable files)."""
     try:
         with h5py.File(path, 'r') as h5:
-            return 'grid' in h5
+            return next((rep for rep in ('grid', 'hpx') if rep in h5), 'shc')
     except OSError:
-        return False
+        return 'shc'
+
+
+def is_grid_eep(path) -> bool:
+    """Whether an EEP .h5 file is gridded (dataset "grid"); False if unreadable."""
+    return eep_representation(path) == 'grid'
+
+
+def eep_files() -> list[Path]:
+    """EEP .h5 files in the folders of $POSTX_EEP_DIR, by name; for a name in several folders, the first."""
+    files = {}
+    for eep_dir in eep_dirs():
+        for p in sorted(Path(eep_dir).glob('*.h5')):
+            files.setdefault(p.stem, p)
+    return [files[k] for k in sorted(files)]
 
 
 def _mccs_eeps() -> dict:
     """--mccs-eep choices: 'regular' (npz, $EEP_PATH), and per .h5 in $POSTX_EEP_DIR its file stem, as
-    'gridded-<name>' for gridded files and 'compressed-<name>' for the rest."""
-    eep_dir = os.environ.get(EEP_DIR_ENV)
+    'gridded-<name>' for gridded files and 'compressed-<name>' for spherical-harmonic ones. The MCCS solver
+    can't read HEALPix files, so they are left out."""
     eeps = {'regular': None}
-    for p in sorted(Path(eep_dir).glob('*.h5')) if eep_dir else []:
+    for p in eep_files():
+        rep = eep_representation(p)
+        if rep == 'hpx':
+            continue
         name = p.stem.removeprefix('ska_low_')
-        key = f'gridded-{name.removesuffix("_grid")}' if is_grid_eep(p) else f'compressed-{name}'
+        key = f'gridded-{name.removesuffix("_grid")}' if rep == 'grid' else f'compressed-{name}'
         eeps[key] = p.stem
     return eeps
 
@@ -70,7 +93,11 @@ def eep_kwargs(mccs_eep: str = 'regular') -> dict:
     regular: from $EEP_PATH, $EEP_FILE_NAME and $EEP_SUFFIX. compressed-*, gridded-*: the .h5 file in $POSTX_EEP_DIR.
     """
     if MCCS_EEPS.get(mccs_eep):
-        return {'eep_path': os.environ[EEP_DIR_ENV], 'eep_filebase': MCCS_EEPS[mccs_eep], 'eep_suffix': '.h5'}
+        try:
+            eep_path = os.path.dirname(_eep_path(MCCS_EEPS[mccs_eep]))
+        except FileNotFoundError:
+            eep_path = (eep_dirs() or [''])[0]
+        return {'eep_path': eep_path, 'eep_filebase': MCCS_EEPS[mccs_eep], 'eep_suffix': '.h5'}
     env = {k: os.environ.get(k, EEP_DEFAULTS.get(k, '')) for k in ('EEP_PATH', 'EEP_FILE_NAME', 'EEP_SUFFIX')}
     return {'eep_path': env['EEP_PATH'], 'eep_filebase': env['EEP_FILE_NAME'], 'eep_suffix': env['EEP_SUFFIX']}
 
