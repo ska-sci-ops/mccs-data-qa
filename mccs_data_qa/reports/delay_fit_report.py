@@ -13,6 +13,7 @@ Usage:
 import argparse
 import glob
 import inspect
+import json
 import os
 import warnings
 from pathlib import Path
@@ -585,6 +586,9 @@ def _plot_station_runs(name: str, fits: dict, plotdir: Path) -> str:
     return stem
 
 
+COMPARED = 'compared.json'  # In a comparison's folder: {'runs': names of the calibration runs it compares}
+
+
 def delay_fit_summary(
     fitdir: str | Path, outdir: str | Path | None = None, compare: bool = False, runs: list[str] | None = None
 ) -> Path | None:
@@ -594,6 +598,7 @@ def delay_fit_summary(
         fitdir (str | Path): Folder holding a folder of `{station}_delay.cal` per calibration run.
         outdir (str | Path): Where the page goes. (default: fitdir)
         compare (bool): Also plot the runs against each other, by station and per pair of runs; slow for many runs.
+            Writes the names of the runs compared to `outdir/compared.json`.
         runs (list): Names of the run folders to list, in this order. (default: every run folder with a fit)
 
     Returns:
@@ -609,6 +614,8 @@ def delay_fit_summary(
     def link(run: str) -> str:
         return Path(os.path.relpath(fitdir / run / 'index.html', outdir)).as_posix()
 
+    compared_fn = outdir / COMPARED
+    compared_fn.unlink(missing_ok=True)  # Rewritten below for a comparison of two or more runs
     if len(run_dirs) <= 1:
         if run_dirs:
             write_redirect(index_fn, link(run_dirs[0].name))
@@ -669,6 +676,9 @@ def delay_fit_summary(
             png.unlink()
         tabs += [guarded_tab('stations', 'By station', by_station), guarded_tab('compare', 'Delay comparison', pairs)]
     write_report(index_fn, 'Delay Fit Comparison' if compare else 'Delay Fits', info, tabs, show_version())
+    if compare:
+        # Which runs this page compares, so a batch can tell which sets have calibration runs it lacks
+        compared_fn.write_text(json.dumps({'runs': list(runs)}, indent=1))
     return index_fn
 
 

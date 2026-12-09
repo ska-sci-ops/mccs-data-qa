@@ -85,6 +85,7 @@ class RunButton:
     names: tuple[str, ...]
     tip: str
     ask: bool = True  # Confirm before overwriting an existing report, as Run does
+    batch_default: bool = False  # A batch reads this button's runs on each item unless told otherwise
 
 
 @dataclass
@@ -98,7 +99,8 @@ class Task:
         compare: Opens on its comparison page: its Report button reads 'Compare'.
         compare_tip: Tooltip of that button.
         rerun_warn: Warning when a re-run overwrites a report.
-        buttons: Run buttons beside Run, each reading its own runs (e.g. delay fit's Fit new and Refit all).
+        buttons: Run buttons beside Run, each reading its own runs (e.g. delay fit's Fit new and Refit all). A batch
+            can read a button's runs on each item instead of the picked ones.
         card: Builds a custom card body instead of the default buttons: card(task, c), where c is the card's
             widgets dict; it must add 'reason', 'run' and 'batch' (see ReportPage.reports()).
     """
@@ -266,8 +268,8 @@ class ReportPage:
         return ''
 
     def batch_state(self, item: Path, task: Task, values: dict, names: list[str]) -> tuple[str, bool, str]:
-        """(why the task can't be queued on an item in a batch, or ''; whether it overwrites a report there; the
-        status of its last run there if that didn't finish, so needs redoing, else '')."""
+        """(why the task can't be queued on an item in a batch, or ''; whether it overwrites a report there; why
+        its report there needs redoing, e.g. the status of its last run if that didn't finish, else '')."""
         return '', self.has_report(self.run_dir(item, task, values)), ''
 
     def label(self, d: Path) -> str:
@@ -720,7 +722,7 @@ class ReportPage:
         batch_ok = (
             task.module in PARSERS
             and not missing_required(fields, values)
-            and (not task.picks or task.picks == 'optional' or bool(picked))
+            and (not task.picks or task.picks == 'optional' or bool(picked) or bool(task.buttons))
         )
         enabled = batch_ok and not busy and not reason
         changed = sum(values[f.dest] != v for f, v in zip(fields, default_values(fields).values(), strict=True))
@@ -785,20 +787,24 @@ class ReportPage:
             ui.notify(f'Queued {self.label(d)} at position {self.queue.position(d)}')
 
     async def batch_dialog(self, task: Task):
-        """Queue a task with the card's options, reading runs of the same names, on several items of the selected
-        item's folder."""
+        """Queue a task with the card's options on several items of the selected item's folder, reading runs of the
+        picked names, or a run button's runs (e.g. every calibration run), found on each item."""
         s = self.item
         fields, values = self.form(task)
         values = dict(values)  # The options as they are now
         argv = self.form_argv(fields, values)
         sel = self.cards[task.name]['pick']
-        names = [] if sel is None or not sel.value else sel.value if sel.multiple else [sel.value]
-        if err := self.form_error(s, task, argv, [Path(n) for n in names]):
+        picked = [] if sel is None or not sel.value else sel.value if sel.multiple else [sel.value]
+        # What each item reads, by radio value: (label, names for picked_dirs())
+        modes = {f'button{i}': (f'{b.label}: {b.tip}', list(b.names)) for i, b in enumerate(task.buttons)}
+        if picked:
+            modes = {'picked': (f'{task.pick_label}: {" ".join(picked)}', picked)} | modes
+        default = next((f'button{i}' for i, b in enumerate(task.buttons) if b.batch_default), next(iter(modes), ''))
+        names = modes[default][1] if modes else []
+        if not task.buttons and (err := self.form_error(s, task, argv, [Path(n) for n in names])):
             ui.notify(f'Not queued: {err}', type='negative')
             return
         items = sorted((p for p in s.parent.iterdir() if self.is_item(p)), key=self.sort_key)
-        # Reads each item's files
-        states = await run.io_bound(lambda: [self.batch_state(p, task, values, names) for p in items])
         boxes = {}
         with ui.dialog() as dialog, ui.card().classes('w-[40rem] max-w-full'):
             ui.label(f'Batch {task.title}').classes('text-h6')
@@ -806,28 +812,43 @@ class ReportPage:
             if d != self.run_dir(s, task, None):  # Named from its options
                 ui.label(f'Run: {d.name}').classes('text-xs font-mono')
             ui.label(f'Options on every {self.items_noun.removesuffix("s")}: {shlex.join(argv) or "defaults"}').classes('text-xs font-mono break-all')
-            if names:
-                ui.label(f'{task.pick_label}: {" ".join(names)}').classes('text-xs font-mono')
+            if len(modes) > 1:
+                ui.radio({k: label for k, (label, _) in modes.items()}, value=default,
+                                on_change=lambda e: fill(modes[e.value][1])).props('dense').classes('text-xs')
+            elif names:
+                ui.label(modes[default][0]).classes('text-xs font-mono')
             with ui.row().classes('w-full items-center gap-1'):
                 ui.label(f'{self.items_noun.capitalize()} in {s.parent.name}/').classes('eyebrow grow')
                 ui.button('All', on_click=lambda: tick_all(True)).props('flat dense no-caps')
                 ui.button('None', on_click=lambda: tick_all(False)).props('flat dense no-caps')
             # Tall list with tight rows, so many items fit on screen at once
-            with ui.scroll_area().classes('w-full h-[65vh] border rounded'), ui.column().classes('w-full gap-0'):
-                for p, (reason, overwrites, last) in zip(items, states, strict=True):
-                    with ui.row().classes('w-full items-center no-wrap gap-2'):
-                        # Ticked if never run, or its last run didn't finish; a finished report is kept unless ticked
-                        box = ui.checkbox(p.name, value=not reason and (not overwrites or bool(last)), on_change=lambda: count())
-                        box.props('dense').set_enabled(not reason)
-                        if not reason:
-                            boxes[p] = box
-                        note = reason or (f'{last}: redo' if last else 're-run (overwrites)' if overwrites else '')
-                        # A run that didn't finish stands out from a routine re-run
-                        tone = 'text-orange-9' if reason else 'text-negative text-weight-bold' if last else 'text-grey-7'
-                        ui.label(note).classes(f'text-xs {tone}')
+            with ui.scroll_area().classes('w-full h-[65vh] border rounded'):
+                rows = ui.column().classes('w-full gap-0')
             with ui.row().classes('w-full justify-end'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
                 go = ui.button(icon='playlist_add', on_click=lambda: dialog.submit(True)).props('unelevated no-caps')
+
+        async def fill(new_names: list[str]):
+            """List the items with what a batch reading these runs would do on each."""
+            nonlocal names
+            names = new_names
+            # Reads each item's files
+            states = await run.io_bound(lambda: [self.batch_state(p, task, values, names) for p in items])
+            boxes.clear()
+            rows.clear()
+            with rows:
+                for p, (reason, overwrites, redo) in zip(items, states, strict=True):
+                    with ui.row().classes('w-full items-center no-wrap gap-2'):
+                        # Ticked if never run, or its report needs redoing; a finished report is kept unless ticked
+                        box = ui.checkbox(p.name, value=not reason and (not overwrites or bool(redo)), on_change=lambda: count())
+                        box.props('dense').set_enabled(not reason)
+                        if not reason:
+                            boxes[p] = box
+                        note = reason or (f'{redo}: redo' if redo else 're-run (overwrites)' if overwrites else '')
+                        # A report needing redoing stands out from a routine re-run
+                        tone = 'text-orange-9' if reason else 'text-negative text-weight-bold' if redo else 'text-grey-7'
+                        ui.label(note).classes(f'text-xs {tone}')
+            count()
 
         def tick_all(on: bool):
             for b in boxes.values():
@@ -838,18 +859,25 @@ class ReportPage:
             go.set_text(f'Queue {n} run{"s" * (n != 1)}')
             go.set_enabled(n > 0)
 
-        count()
+        await fill(names)
         ok = await dialog
         dialog.delete()
         if not ok:
             return
-        n = 0
+        n, errors = 0, []
         for p, b in boxes.items():
             # Re-checked, as the queue may have changed while the dialog was open
-            if b.value and not self.batch_state(p, task, values, names)[0]:
-                self.queue.add(self.make_job(p, task, argv, self.run_dir(p, task, values), self.picked_dirs(p, names)))
-                n += 1
+            if not b.value or self.batch_state(p, task, values, names)[0]:
+                continue
+            dirs = self.picked_dirs(p, names)
+            if err := self.form_error(p, task, argv, dirs):
+                errors.append(f'{p.name}: {err}')
+                continue
+            self.queue.add(self.make_job(p, task, argv, self.run_dir(p, task, values), dirs))
+            n += 1
         ui.notify(f'Queued {n} {task.title} run{"s" * (n != 1)}')
+        if errors:
+            ui.notify(f'Not queued: {"; ".join(errors)}', type='negative', multi_line=True)
 
     # --- The run shown ---------------------------------------------------------------------------------------
 

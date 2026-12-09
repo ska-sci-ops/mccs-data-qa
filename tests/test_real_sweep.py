@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from mccs_data_qa.reports import run_stefcal as rs
-from mccs_data_qa.reports.delay_fit_report import run_delay_fits
+from mccs_data_qa.reports.delay_fit_report import COMPARED, delay_fit_summary, run_delay_fits
 from mccs_data_qa.reports.report import SUN_MIN_BASELINE, read_station
 
 from ska_ost_low_uv.io import read_cal
@@ -68,3 +68,18 @@ def test_delay_fit_on_real_cal(fresh_cal, tmp_path):
     ok = ~fit['flags']
     assert ok.mean() > 0.5, f'Only {ok.sum()} of {ok.size} antenna-pols fitted'
     assert np.isfinite(fit['delay_ns'][ok]).all()
+
+
+def test_delay_compare_records_runs(fresh_cal, tmp_path):
+    """A comparison page records the runs it compares, for the batch's staleness check; a single run's doesn't."""
+    import json
+
+    fitdir, outdir = tmp_path / 'delay_fit', tmp_path / 'delay_compare'
+    for run in ('r1', 'r2'):
+        (fitdir / run).mkdir(parents=True)
+        run_delay_fits([fresh_cal], fitdir / run)
+    assert delay_fit_summary(fitdir, outdir, compare=True, runs=['r2', 'r1']) == outdir / 'index.html'
+    assert json.loads((outdir / COMPARED).read_text()) == {'runs': ['r2', 'r1']}
+
+    delay_fit_summary(fitdir, outdir, compare=True, runs=['r1'])  # Redirects to r1's page
+    assert not (outdir / COMPARED).exists()

@@ -261,7 +261,12 @@ class CalibrationPage(ReportPage):
                         RunButton('Fit new', 'add_chart', (FIT_NEW,), 'Fit the calibration runs without a delay fit',
                                   ask=False),
                         RunButton('Refit all', 'replay', (FIT_ALL,), 'Fit every calibration run again'),
-                    ) if fit else (),
+                    ) if fit else (
+                        # In a batch, each set's own runs; sets whose comparison already has them all are unticked
+                        RunButton('Compare all', 'compare_arrows', (FIT_ALL,),
+                                  'Compare every calibration run of the set, fitting any without a delay fit first',
+                                  batch_default=True),
+                    ) if compare else (),
                     card=self.calibration_card if name == 'calibration' else None,
                 )
             )

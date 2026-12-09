@@ -218,3 +218,76 @@ def test_shown_dir_falls_back_to_another_holo_run(ui, tmp_path):
     # A task with one folder keeps it, run or not
     fit = ui.run_dir(s, 'delay_fit')
     assert ReportPage.shown_dir(page, s, delay, fit) == fit
+
+
+def test_batch_compare_all(ui, tmp_path):
+    """A batch of Compare all reads each set's own calibration runs, and ticks only sets whose comparison lacks some."""
+    import json
+    import os
+
+    a = make_set(ui, tmp_path, 'a', ['run1', 'run2'])
+    b = make_set(ui, tmp_path, 'b', ['x', 'y', 'z'])
+    one = make_set(ui, tmp_path, 'one', ['run1'])
+    cal = ui.report_dir(a, 'calibration')
+    # Never compared: ticked, nothing to overwrite
+    assert ui.batch_state(a, 'delay_compare', {}, [ui.FIT_ALL]) == ('', False, '')
+    assert ui.batch_state(b, 'delay_compare', {}, [ui.FIT_ALL]) == ('', False, '')
+    assert ui.batch_state(one, 'delay_compare', {}, [ui.FIT_ALL])[0] == 'Needs two or more calibration runs to compare.'
+    assert set(ui.cal_paths(b, [ui.FIT_ALL])) == {ui.report_dir(b, 'calibration') / n for n in 'xyz'}
+
+    # Compared both runs since they were calibrated: up to date, so unticked
+    d = ui.run_dir(a, 'delay_compare')
+    d.mkdir(parents=True)
+    (d / 'index.html').touch()
+    (d / 'compared.json').write_text(json.dumps({'runs': ['run1', 'run2']}))
+    old = (d / 'index.html').stat().st_mtime - 100
+    for run in ('run1', 'run2'):
+        os.utime(cal / run / 's8-1.cal', (old, old))
+    ui.disk_changed()
+    assert ui.batch_state(a, 'delay_compare', {}, [ui.FIT_ALL]) == ('', True, '')
+
+    # A new calibration run, and run1 calibrated again since: needs redoing
+    (cal / 'run3').mkdir()
+    (cal / 'run3' / 's8-1.cal').touch()
+    os.utime(cal / 'run1' / 's8-1.cal', None)
+    os.utime(d / 'index.html', (old + 50, old + 50))
+    ui.disk_changed()
+    assert ui.batch_state(a, 'delay_compare', {}, [ui.FIT_ALL]) == ('', True, 'new run3; changed run1')
+
+    # A refitted delay fit counts too, and a run deleted since is listed as gone
+    os.utime(cal / 'run1' / 's8-1.cal', (old, old))
+    (d / 'compared.json').write_text(json.dumps({'runs': ['run1', 'run2', 'run3', 'old']}))
+    fit = ui.report_dir(a, 'delay_fit') / 'run2'
+    fit.mkdir(parents=True)
+    (fit / 's8-1_delay.cal').touch()
+    ui.disk_changed()
+    assert ui.compare_stale(a, ui.cal_paths(a, [ui.FIT_ALL])) == 'changed run2, run3; gone old'
+
+    # A comparison from before compared.json: the runs its UI run was queued with
+    (d / 'compared.json').unlink()
+    (d / 'run.json').write_text(json.dumps({
+        'script': 'delay_compare', 'argv': [], 'started': 1.0, 'returncode': 0,
+        'job': {'caldirs': [str(cal / 'run1'), str(cal / 'run2')]},
+    }))
+    ui.disk_changed()
+    assert ui.compared_runs(d) == ['run1', 'run2']
+    (d / 'run.json').unlink()
+    ui.disk_changed()
+    assert ui.compare_stale(a, ui.cal_paths(a, [ui.FIT_ALL])) == 'runs compared unknown'
+
+
+def test_batch_fit_new(ui, tmp_path):
+    """A batch of Fit new reads each set's runs without a delay fit, and skips sets that have none."""
+    a = make_set(ui, tmp_path, 'a', ['run1', 'run2'])
+    fit = ui.report_dir(a, 'delay_fit') / 'run1'
+    fit.mkdir(parents=True)
+    (fit / 's8-1_delay.cal').touch()
+    (fit.parent / 'index.html').touch()
+    # Adds run2's fit to the delay fit page, which isn't an overwrite
+    assert ui.batch_state(a, 'delay_fit', {}, [ui.FIT_NEW]) == ('', False, '')
+    assert ui.batch_state(a, 'delay_fit', {}, [ui.FIT_ALL]) == ('', True, '')
+
+    (fit.parent / 'run2').mkdir()
+    (fit.parent / 'run2' / 's8-1_delay.cal').touch()
+    ui.disk_changed()
+    assert ui.batch_state(a, 'delay_fit', {}, [ui.FIT_NEW])[0] == 'Every calibration run has a delay fit.'

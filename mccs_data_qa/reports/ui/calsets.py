@@ -5,7 +5,9 @@ to `<set>/reports/<name>/`, along with its log. Each calibration run (a stefcal 
 holography) goes in its own folder `<set>/reports/calibration/<run>/`, with the `{station}.cal` files that the
 delay fit and sensitivity reports read; `reports/calibration/index.html` compares the runs. Delay fit writes
 `reports/delay_fit/<run>/`, and Delay comparison plots the fits of the calibration runs picked on its card against
-each other in `reports/delay_compare/`, first fitting any picked run that has no delay fit yet.
+each other in `reports/delay_compare/`, first fitting any picked run that has no delay fit yet; its Compare all
+button, and a batch with it, compares every calibration run of each set, and the batch ticks only the sets whose
+comparison lacks some of them (see compare_stale()).
 
 Reports run from REPORTS, a queue shared across sets, as many at once as its Queue menu setting allows; quicklooks go
 to its front, and reports that read calibration runs wait for them. Conversions and database updates run from TOOLS,
@@ -60,7 +62,9 @@ CALIBRATION = ('calibration', 'holo_suncal')  # Write a calibration run folder i
 NEEDS_CAL = ('delay_fit', 'delay_compare', 'sensitivity')  # Read the {station}.cal files of calibration runs
 FITS_CAL = ('delay_fit', 'delay_compare')  # Write delay fits, to `delay_fit/<run>` per calibration run read
 OPTIONAL_CAL = ('diagnose',)  # Can read a calibration run, if one is picked
-FIT_NEW, FIT_ALL = 'new', 'all'  # Delay fit's Fit new (runs without a fit) and Refit all (every run)
+# Delay fit's Fit new (runs without a fit) and Refit all (every run); Delay comparison's Compare all (every run).
+# In a batch, each set's own runs
+FIT_NEW, FIT_ALL = 'new', 'all'
 DELAY_CAL = ('sensitivity',)  # Can also read a delay fit run, with its calibration run's amplitudes
 INDENTED = ('delay_fit', 'delay_compare')  # Cards shown under the Calibration card
 PRIORITY = ('quicklook',)  # Queued ahead of the other reports
@@ -742,17 +746,69 @@ def cal_paths(setdir: Path, names: list[str]) -> list[Path]:
     return [setdir / 'reports' / n if '/' in n else report_dir(setdir, 'calibration') / n for n in names]
 
 
-def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> tuple[str, bool, str]:
-    """(why the report can't be queued on a set in a batch, or ''; whether it overwrites a report there; the status
-    of its last run there if that didn't finish, so needs redoing, else '').
+def compared_runs(d: Path) -> list[str] | None:
+    """Names of the calibration runs a delay comparison folder's report compares, or None if it doesn't say.
 
-    A batch runs the same options, and reads calibration runs of the same names, on every set.
+    From its compared.json, or for a comparison written before those, the runs its last UI run was queued with.
+    """
+    from mccs_data_qa.reports.delay_fit_report import COMPARED
+
+    if runs := read_json(d / COMPARED).get('runs'):
+        return list(runs)
+    r = Run.load(d, with_log=False)
+    caldirs = ((r.job if r else None) or {}).get('caldirs')
+    return [Path(c).name for c in caldirs] if caldirs else None
+
+
+def _newest_cal(d: Path, pattern: str) -> float:
+    """Modification time of the newest file matching pattern in a run folder, or 0 if none."""
+    return max((p.stat().st_mtime for p in d.glob(pattern)), default=0.0)
+
+
+def compare_stale(setdir: Path, runs: list[Path]) -> str:
+    """What a set's delay comparison report lacks of these calibration runs, or '' if it compares them all as they
+    are now (or was never written, so a batch runs it anyway).
+
+    Lists runs it doesn't compare, runs it compares that are gone, and runs whose cal files or delay fit changed
+    since, or are being calibrated again.
+    """
+    d = run_dir(setdir, 'delay_compare')
+    t = report_mtime(d)
+    if t is None:
+        return ''
+    compared = compared_runs(d)
+    if compared is None:
+        return 'runs compared unknown'
+    names = [r.name for r in runs]
+    coming = cal_runs_coming(setdir)
+    fits = report_dir(setdir, 'delay_fit')
+    changed = [
+        r.name for r in runs
+        if r.name in compared
+        and (r in coming or max(_newest_cal(r, '*.cal'), _newest_cal(fits / r.name, '*_delay.cal')) > t)
+    ]
+    notes = [
+        ('new', [n for n in names if n not in compared]),
+        ('changed', changed),
+        ('gone', [n for n in compared if n not in names]),
+    ]
+    return '; '.join(f'{label} {", ".join(sorted(ns))}' for label, ns in notes if ns)
+
+
+def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> tuple[str, bool, str]:
+    """(why the report can't be queued on a set in a batch, or ''; whether it overwrites a report there; why its
+    report there needs redoing, else '': its last run didn't finish (that run's status), or for a comparison of
+    every run, the runs it lacks (see compare_stale())).
+
+    A batch runs the same options on every set, and reads calibration runs of the same names, or with FIT_ALL or
+    FIT_NEW, each set's own runs (see cal_paths()).
     """
     d = run_dir(setdir, name, values)
     coming = cal_runs_coming(setdir)
+    every = cal_names in ([FIT_ALL], [FIT_NEW])
     have = {x.name for x in cal_runs(setdir) + coming}
     have |= {f'delay_fit/{x.name}' for x in delay_fit_runs(setdir)} if name in DELAY_CAL else set()
-    missing = [n for n in cal_names if n not in have]
+    missing = [] if every else [n for n in cal_names if n not in have]
     paths = [] if missing else cal_paths(setdir, cal_names)
     failed = [x.name for x in paths if failed_cal(x)] if name in FITS_CAL else []
     # A calibration killed part-way can still hold some stations' cal files
@@ -761,13 +817,20 @@ def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> 
     reason = (
         unavailable(setdir, name, values)
         or ('No calibration run picked.' if name in NEEDS_CAL and not cal_names else '')
-        or ('Pick two or more calibration runs.' if name == 'delay_compare' and len(cal_names) < 2 else '')
+        or ('Every calibration run has a delay fit.' if cal_names == [FIT_NEW] and not paths else '')
+        or ('No calibration run to read.' if every and not paths else '')
+        or ('Pick two or more calibration runs.' if name == 'delay_compare' and len(paths or cal_names) < 2 else '')
         or (f'No calibration run {", ".join(missing)}.' if missing else '')
         or (f'Calibration run {", ".join(failed)} failed QA.' if failed else '')
         or (f'Calibration run {", ".join(cut)} did not finish.' if cut else '')
         or ('Already queued or running.' if busy else '')
     )
-    return reason, (d / 'index.html').exists(), '' if busy else unfinished(d)
+    # Fit new only adds the new runs' fits to the delay fit page
+    overwrites = (d / 'index.html').exists() and cal_names != [FIT_NEW]
+    redo = '' if busy else unfinished(d)
+    if not redo and not reason and name == 'delay_compare' and cal_names == [FIT_ALL]:
+        redo = compare_stale(setdir, paths)
+    return reason, overwrites, redo
 
 
 @disk_cache
