@@ -76,7 +76,13 @@ sets. Folders converted under the old sequential IDs (`set12_...`) are renamed o
 (drop `--dry-run` to apply), then rerun `mccs-analyse`.
 
 QA marks record the reviewer's initials, set from the
-header chip and kept per browser.
+header chip and kept per browser. Jobs record them too, shown in the Queue menu and Job history. Report and Convert
+options are kept per browser.
+
+Several people can each run their own UI on the same `--root`. A report or conversion another UI is running shows
+as *running elsewhere*: no other UI starts a job in its folders, deletes its set or its calibration run, until it
+ends. Each UI saves its running and queued jobs in `<root>/.ui-queues/` as they change, so after a crash or restart
+it offers to resume them.
 
 On the MCCS JupyterHub, start the UI from a hub terminal and open it through jupyter-server-proxy,
 at `https://k8s.mccs.low.internal.skao.int/jupyterhub/user/<name>/proxy/8080/` (`mccs-report-ui` prints the path). If `pip show jupyter-server-proxy` finds nothing, `pip install --user

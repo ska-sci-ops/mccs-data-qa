@@ -268,6 +268,7 @@ class CalibrationPage(ReportPage):
                 )
             )
         super().__init__(nav(), REPORTS, tasks)
+        self.browser = app.storage.browser['id']  # Each browser has its own form options
 
     # --- Hooks ---
 
@@ -300,7 +301,7 @@ class CalibrationPage(ReportPage):
         return calsets.folder_set_row(p)
 
     def form(self, task: Task):
-        return calsets.report_form(task.name)
+        return calsets.report_form(task.name, self.browser)
 
     def form_argv(self, fields, values):
         return calsets.form_argv(fields, values)
@@ -763,6 +764,8 @@ async def watch_changes():
 app.on_startup(preload_parsers)
 app.on_startup(lambda: disk.start_changes(STATE['root']))
 app.timer(disk.WARM_EVERY, watch_changes)
+# Start what can start: a job held back by another UI's run starts once that run ends, which no event here signals
+app.timer(5.0, lambda: [q.start() for q in QUEUES])
 app.on_startup(lambda: load_max_jobs(QUEUES))
 app.on_startup(jobs.load_interrupted)
 app.on_shutdown(stop_all)
@@ -784,6 +787,7 @@ def main():
     STATE['root'] = opts.root.expanduser().resolve()
     STATE['db'], STATE['daq_dir'] = opts.db.expanduser().resolve(), opts.daq_dir.expanduser()
     jobs.HISTORY = STATE['root'] / jobs.HISTORY_NAME
+    jobs.UI_ID += f'-{opts.port}'  # Its saved jobs, apart from those of other UIs on the root
     if hub := os.environ.get('JUPYTERHUB_SERVICE_PREFIX'):
         print(f'In JupyterHub, open {hub}proxy/{opts.port}/ (needs jupyter-server-proxy)', flush=True)
     # 127.0.0.1, as the default 0.0.0.0 would expose a no-login launcher of arbitrary report jobs

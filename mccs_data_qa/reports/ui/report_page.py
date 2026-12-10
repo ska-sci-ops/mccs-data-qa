@@ -25,7 +25,7 @@ from nicegui import run, ui
 
 from mccs_data_qa.reports.ui.argparse_form import PARSERS, Field, default_values, missing_required
 from mccs_data_qa.reports.ui.disk import WARM_EVERY, refresh_sets, warm
-from mccs_data_qa.reports.ui.jobs import Job, JobQueue, Run, ago, cancel_run, gib, module_of
+from mccs_data_qa.reports.ui.jobs import RUNNING_ELSEWHERE, Job, JobQueue, Run, ago, cancel_run, gib, module_of
 from mccs_data_qa.reports.ui.ui_kit import (
     GRID_OPTIONS,
     STATUS_COLOR,
@@ -36,6 +36,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     matches,
     options_form,
     queue_menu,
+    reviewer,
     reviewer_chip,
     search_input,
     set_text,
@@ -674,7 +675,7 @@ class ReportPage:
             self.runs[d] = Run.load(d, with_log=False)
         r = self.queue.runs.get(d) or self.runs[d]
         pos = self.queue.position(d)
-        busy = bool(pos) or (r is not None and r.live)
+        busy = bool(pos) or (r is not None and (r.live or r.status == RUNNING_ELSEWHERE))
         if pos:
             return r, f'queued #{pos}', STATUS_COLOR['queued'], busy
         if r is not None:
@@ -769,7 +770,9 @@ class ReportPage:
             return
         if (button is None or button.ask) and self.has_report(d) and not await self.confirm_rerun(s, task, d):
             return
-        r = self.queue.add(self.make_job(s, task, argv, d, picked))
+        job = self.make_job(s, task, argv, d, picked)
+        job.by = reviewer()
+        r = self.queue.add(job)
         if r:
             self.show(r)
         else:
@@ -860,7 +863,9 @@ class ReportPage:
         for p, b in boxes.items():
             # Re-checked, as the queue may have changed while the dialog was open
             if b.value and not self.batch_state(p, task, values, names)[0]:
-                self.queue.add(self.make_job(p, task, argv, self.run_dir(p, task, values), self.picked_dirs(p, names)))
+                job = self.make_job(p, task, argv, self.run_dir(p, task, values), self.picked_dirs(p, names))
+                job.by = reviewer()
+                self.queue.add(job)
                 n += 1
         ui.notify(f'Queued {n} {task.title} run{"s" * (n != 1)}')
 

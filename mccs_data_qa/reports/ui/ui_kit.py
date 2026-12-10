@@ -19,6 +19,7 @@ from nicegui import app, ui
 from mccs_data_qa.reports.ui.argparse_form import Field
 from mccs_data_qa.reports.ui.jobs import (
     LOG_TAIL,
+    RUNNING_ELSEWHERE,
     Job,
     JobQueue,
     Run,
@@ -31,7 +32,7 @@ from mccs_data_qa.reports.ui.jobs import (
 HERE = Path(__file__).parent
 KIT_CSS, KIT_JS = HERE / 'ui_kit.css', HERE / 'ui_kit.js'
 # Status: badge colour
-STATUS_COLOR = {'done': 'positive', 'running': 'primary', 'queued': 'orange', 'cancelled': 'grey'}
+STATUS_COLOR = {'done': 'positive', 'running': 'primary', RUNNING_ELSEWHERE: 'primary', 'queued': 'orange', 'cancelled': 'grey'}
 N_RECENT = 20  # Finished runs listed in the Queue menu
 MAX_JOBS = 8  # Most a queue's jobs-at-once box allows
 # AG Grid options shared by the pages' grids
@@ -425,6 +426,18 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
         menu.close()  # Else the menu covers the log it opened
         v.show(r)
 
+    def by(x: Run | Job) -> str:
+        return f' · {x.by}' if x.by else ''
+
+    async def clear(v: QueueView):
+        """Empty a queue, once asked: it may hold other people's jobs."""
+        n = len(v.queue.jobs)
+        if n and await confirm(
+            f'Clear {n} queued job{"s" * (n != 1)}?', 'Clear', 'clear_all', color='negative',
+            body='They leave the queue without running, whoever queued them. Running jobs carry on.',
+        ):
+            v.queue.clear()
+
     # One instance per tab; refresh() rebuilds each with its own view, keeping the tab picked
     @ui.refreshable
     def body(v: QueueView):
@@ -442,7 +455,7 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
             ui.label('Nothing running.').classes('text-xs text-grey-7')
         for r in live:
             with ui.row().classes('w-full items-center no-wrap'):
-                ui.label(v.label(r)).classes('grow')
+                ui.label(v.label(r) + by(r)).classes('grow')
                 live_rows.append((r, ui.label().classes('text-xs text-grey-7')))
                 ui.button(icon='visibility', on_click=lambda r=r, v=v: show(v, r)).props('flat dense').tooltip(
                     'Show log'
@@ -452,14 +465,14 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
                 ).tooltip('Cancel')
         with ui.row().classes('w-full items-center mt-2'):
             ui.label(f'Queued ({len(q)})').classes('eyebrow grow')
-            ui.button('Clear', icon='clear_all', on_click=v.queue.clear).props('flat dense').set_enabled(bool(q))
+            ui.button('Clear', icon='clear_all', on_click=lambda v=v: clear(v)).props('flat dense').set_enabled(bool(q))
         if not q:
             ui.label(f'The queue is empty. {v.idle}').classes('text-xs text-grey-7')
         for i, x in enumerate(q):
             with ui.row().classes('w-full items-center no-wrap'):
                 ui.label(f'{i + 1}.').classes('w-6')
                 with ui.column().classes('grow gap-0'):
-                    ui.label(v.label(x))
+                    ui.label(v.label(x) + by(x))
                     ui.label(v.detail(x)).classes('text-xs text-grey-7 font-mono break-all')
                 blocked = v.queue.blocked(x)
                 ui.button(icon='play_arrow', color='positive', on_click=lambda x=x, v=v: v.queue.run_now(x)).props(
@@ -484,7 +497,7 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
             ui.label('Nothing has finished since the UI started.').classes('text-xs text-grey-7')
         for r in done[:N_RECENT]:
             with ui.row().classes('w-full items-center no-wrap'):
-                ui.label(v.label(r)).classes('grow')
+                ui.label(v.label(r) + by(r)).classes('grow')
                 ui.badge(r.status, color=STATUS_COLOR.get(r.status, 'negative')).props('rounded')
                 peak = f', peak {gib(r.peak_rss)}' if r.peak_rss else ''
                 ui.label(f'{r.elapsed}{peak}, {ago(r.finished or r.started)}').classes('text-xs text-grey-7')

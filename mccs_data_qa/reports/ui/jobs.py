@@ -4,8 +4,13 @@ A Job waits in a JobQueue; when the queue starts it, it becomes a Run, which str
 memory (the last LOG_TAIL lines) and `<run folder>/run.log`, and records its outcome in `run.json` and, once it
 finishes, as a line of the HISTORY file.
 
-When the UI shuts down, the jobs running or queued are saved in INTERRUPTED_NAME, for the UI to offer to resume
-them when it starts again.
+The jobs running or queued are saved in this UI's own file in QUEUE_DIR whenever they change, so that after a
+restart, or a crash, the UI can offer to resume them.
+
+Several UIs can share one folder of sets. A run's run.json names the machine and process running it, so the other
+UIs show it as 'running elsewhere' and keep out of its folder. On the same machine they check the process; on
+another machine they check that its run.json was touched in the last STALE s (the UI running it touches it every
+HEARTBEAT s).
 
 Usage, to add the runs from before the history file existed (once; runs already in it are skipped):
     python -m mccs_data_qa.reports.ui.jobs --backfill ROOT
@@ -14,12 +19,14 @@ Usage, to add the runs from before the history file existed (once; runs already 
 import asyncio
 import codecs
 import contextlib
+import getpass
 import itertools
 import json
 import os
 import re
 import shlex
 import signal
+import socket
 import sys
 import time
 from collections import deque
@@ -39,9 +46,16 @@ LOG_TAIL = 3000  # Lines of a run's log kept and shown; the whole log is in its 
 PACKAGE = 'mccs_data_qa.reports'  # Where a script given by its bare name lives
 HISTORY_NAME = '.job_history.jsonl'  # Name of the history file, in the folder of calibration sets
 HISTORY: Path | None = None  # Every finished run, a JSON line each; set by the UI. None: not recorded
-INTERRUPTED_NAME = '.interrupted_jobs.json'  # Jobs running or queued when the UI last stopped, next to HISTORY
-INTERRUPTED: list[dict] = []  # Those not resumed or dismissed yet: {'queue': name, 'job': job_spec(), 'running'}
+QUEUE_DIR = '.ui-queues'  # Next to HISTORY: each UI's jobs running or queued, saved on every change
+INTERRUPTED_NAME = '.interrupted_jobs.json'  # Next to HISTORY, from before each UI had its own file: moved into it
+INTERRUPTED: list[dict] = []  # Saved jobs the UI found at startup, not resumed or dismissed yet: {'queue', 'job', 'running'}
+HOST = socket.gethostname()
+UI_ID = f'{getpass.getuser()}-{HOST}'  # Name of this UI's file in QUEUE_DIR; the UI adds its port
+RUNNING_ELSEWHERE = 'running elsewhere'  # Status of a run another UI on the root started, or a stopped UI left going
+HEARTBEAT = 30  # s between touches of a live run's run.json, so UIs on other machines can tell it is still going
+STALE = 180  # s after its last touch that a run on another machine counts as stopped (network folders cache mtimes)
 _stopping = False  # The UI is shutting down, so the runs it kills are interrupted, not failed
+_saved: list = [None]  # The jobs as last saved in this UI's file
 
 
 def ago(t: float) -> str:
@@ -83,15 +97,38 @@ class Run:
     rss: int = 0  # Memory of the script and the processes it started, bytes, while running
     peak_rss: int = 0
     job: dict | None = None  # job_spec() of the job it was started from, to resume it
+    by: str = ''  # Initials of whoever queued it
+    host: str = ''  # Machine, process ID and process start time of the script, so other UIs can tell it is going
+    pid: int = 0
+    pid_started: float = 0.0
 
     @property
     def status(self) -> str:
-        """One of running, done, failed (code), cancelled, interrupted."""
+        """One of running, running elsewhere, done, failed (code), cancelled, interrupted."""
         if self.returncode is None:
-            return 'running' if self.live else 'interrupted'
+            if self.live:
+                return 'running'
+            return RUNNING_ELSEWHERE if self.running_elsewhere() else 'interrupted'
         if self.cancelled:
             return 'cancelled'
         return 'done' if self.returncode == 0 else f'failed ({self.returncode})'
+
+    def running_elsewhere(self) -> bool:
+        """Whether this run, though not live in this UI, is still going: started by another UI on the root, or left
+        going by a UI that stopped. On this machine its process is checked; on another, its run.json's last touch."""
+        if self.live or self.returncode is not None or not self.pid:
+            return False
+        if any(q.runs.get(self.dir, self).live for q in QUEUES):  # A copy of a run this UI started
+            return False
+        if self.host == HOST:
+            try:
+                return abs(psutil.Process(self.pid).create_time() - self.pid_started) < 1  # Not a reused PID
+            except psutil.Error:
+                return False
+        try:
+            return time.time() - (self.dir / 'run.json').stat().st_mtime < STALE
+        except OSError:
+            return False
 
     @property
     def elapsed(self) -> str:
@@ -134,6 +171,10 @@ class Run:
             'cancelled': self.cancelled,
             'finished': self.finished,
             'peak_rss': self.peak_rss,
+            'by': self.by,
+            'host': self.host,
+            'pid': self.pid,
+            'pid_started': self.pid_started,
         }
 
     def save(self):
@@ -167,6 +208,10 @@ class Run:
                 finished=meta.get('finished'),
                 peak_rss=meta.get('peak_rss', 0),
                 job=meta.get('job'),
+                by=meta.get('by', ''),
+                host=meta.get('host', ''),
+                pid=meta.get('pid', 0),
+                pid_started=meta.get('pid_started', 0.0),
             )
         except (OSError, ValueError, KeyError) as err:
             logger.warning(f'Cannot read {path / "run.json"}: {err!r}')
@@ -182,6 +227,7 @@ class Job:
     argv: list[str]  # Options, as shown in the queue
     queued: float = field(default_factory=time.time)
     priority: bool = False  # Queued ahead of the jobs without priority
+    by: str = ''  # Initials of whoever queued it
 
     def command_argv(self) -> list[str]:
         """The arguments the script runs with."""
@@ -257,16 +303,20 @@ class JobQueue:
         return len(self.live()) < self.max_jobs and self.ready(job) and not self.blocked(job)
 
     def start(self):
-        """Start queued jobs, first first, while there are free slots and jobs that can start."""
+        """Start queued jobs, first first, while there are free slots and jobs that can start; then save the jobs."""
+        if _stopping:  # The jobs stay queued: stop_all() saves them
+            return
         while job := next((j for j in self.jobs if self.can_start(j)), None):
             self.jobs.remove(job)
             self._start(job)
+        save_queues()
 
     def run_now(self, job: Job):
         """Start a queued job straight away, even with no free slot; the queue then waits for one."""
         if job in self.jobs and not self.blocked(job):
             self.jobs.remove(job)
             self._start(job)
+            save_queues()
 
     def move(self, job: Job, step: int):
         """Move a queued job up (-1) or down (+1); nothing if it has left the queue."""
@@ -283,10 +333,11 @@ class JobQueue:
 
     def clear(self):
         self.jobs.clear()
+        save_queues()
 
     def _start(self, job: Job) -> Run:
         """Start a job's script, in its run folder."""
-        r = Run(job.dir, job.script, job.command_argv(), time.time(), live=True, job=job_spec(job))
+        r = Run(job.dir, job.script, job.command_argv(), time.time(), live=True, job=job_spec(job), by=job.by, host=HOST)
         r.dir.mkdir(parents=True, exist_ok=True)
         r.save()
         self.runs[r.dir] = r
@@ -351,10 +402,15 @@ def memory_use() -> tuple[int, int]:
 
 
 async def _sample_memory(r: Run, every: float = 2):
-    """Track a run's memory, and its peak, until cancelled."""
+    """Track a run's memory, and its peak, and touch its run.json every HEARTBEAT s, until cancelled."""
+    beat = time.monotonic()
     while True:
         r.rss = tree_rss(r.proc.pid)
         r.peak_rss = max(r.peak_rss, r.rss)
+        if time.monotonic() - beat > HEARTBEAT:
+            beat = time.monotonic()
+            with contextlib.suppress(OSError):
+                os.utime(r.dir / 'run.json')
         await asyncio.sleep(every)
 
 
@@ -375,6 +431,10 @@ async def execute(r: Run, on_finished: Callable[[Run], None] | None, then: Calla
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=True,
             )
+            r.pid = r.proc.pid
+            with contextlib.suppress(psutil.Error):
+                r.pid_started = psutil.Process(r.pid).create_time()
+            r.save()  # With the process, so the other UIs on the root see it is going
             sampler = asyncio.create_task(_sample_memory(r))
             await _pump(r, r.proc.stdout, log)
             code = await r.proc.wait()
@@ -456,7 +516,7 @@ def history_run(rec: dict) -> Run:
     return Run(
         Path(rec['dir']), rec['script'], rec.get('argv', []), rec['started'],
         returncode=rec.get('returncode'), cancelled=rec.get('cancelled', False),
-        finished=rec.get('finished'), peak_rss=rec.get('peak_rss', 0),
+        finished=rec.get('finished'), peak_rss=rec.get('peak_rss', 0), by=rec.get('by', ''),
     )
 
 
@@ -475,14 +535,49 @@ def backfill(root: Path, path: Path) -> int:
 
 
 def interrupted_path() -> Path | None:
-    """The file of the jobs interrupted by the UI stopping, next to HISTORY; None if HISTORY is not set."""
-    return HISTORY.with_name(INTERRUPTED_NAME) if HISTORY else None
+    """This UI's file of the jobs to offer to resume when it starts again, in QUEUE_DIR next to HISTORY; None if
+    HISTORY is not set."""
+    return HISTORY.parent / QUEUE_DIR / f'{UI_ID}.json' if HISTORY else None
+
+
+def queue_entries() -> list[dict]:
+    """The jobs to offer to resume if the UI stopped now: those found at startup and not resumed or dismissed yet,
+    then those running, then those queued."""
+    return [
+        *INTERRUPTED,
+        *({'queue': q.name, 'job': r.job, 'running': True} for q in QUEUES for r in q.live() if r.job),
+        *({'queue': q.name, 'job': job_spec(j), 'running': False} for q in QUEUES for j in q.jobs),
+    ]
+
+
+def save_queues():
+    """Save queue_entries() in this UI's file if they changed, so not even a crash loses a queued job; with none, the
+    file is deleted. A failed write is logged, not raised."""
+    path = interrupted_path()
+    entries = queue_entries()
+    if _stopping or path is None or entries == _saved[0]:
+        return
+    try:
+        if entries:
+            write_json(path, entries)
+        else:
+            path.unlink(missing_ok=True)
+        _saved[0] = entries
+    except OSError as err:
+        logger.warning(f'Cannot save the queued jobs in {path}: {err!r}')
 
 
 def load_interrupted():
-    """Read the jobs interrupted when the UI last stopped into INTERRUPTED, at startup. An unreadable file is logged."""
+    """Read the jobs saved when the UI last stopped into INTERRUPTED, at startup. An unreadable file is logged."""
     path = interrupted_path()
-    if path is None or not path.exists():
+    if path is None:
+        return
+    legacy = HISTORY.with_name(INTERRUPTED_NAME)
+    if legacy.exists() and not path.exists():
+        with contextlib.suppress(OSError):  # FileNotFoundError: another UI on the root took it first
+            path.parent.mkdir(exist_ok=True)
+            os.replace(legacy, path)
+    if not path.exists():
         return
     try:
         INTERRUPTED[:] = json.loads(path.read_text())
@@ -491,22 +586,17 @@ def load_interrupted():
 
 
 def clear_interrupted():
-    """Forget the interrupted jobs, once resumed or dismissed."""
+    """Forget the jobs found at startup, once resumed or dismissed."""
     INTERRUPTED.clear()
-    if path := interrupted_path():
-        path.unlink(missing_ok=True)
+    save_queues()
 
 
 def stop_all():
     """Kill every live run, as the UI shuts down, saving the jobs running or queued (and those interrupted
     before, not yet resumed or dismissed) for the UI to offer to resume when it starts again."""
     global _stopping
+    jobs = queue_entries()
     _stopping = True
-    jobs = [
-        *INTERRUPTED,
-        *({'queue': q.name, 'job': r.job, 'running': True} for q in QUEUES for r in q.live() if r.job),
-        *({'queue': q.name, 'job': job_spec(j), 'running': False} for q in QUEUES for j in q.jobs),
-    ]
     if (path := interrupted_path()) and jobs:
         try:
             write_json(path, jobs)

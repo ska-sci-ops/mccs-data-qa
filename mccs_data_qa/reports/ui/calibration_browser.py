@@ -9,7 +9,7 @@ report_ui.set_columns().
 import json
 from pathlib import Path
 
-from nicegui import run, ui
+from nicegui import app, run, ui
 
 from mccs_data_qa.reports.ui import calsets
 from mccs_data_qa.reports.ui.argparse_form import (
@@ -53,12 +53,14 @@ from mccs_data_qa.reports.ui.ui_kit import (
     options_form,
     placeholder_run,
     queue_menu,
+    reviewer,
     reviewer_chip,
     search_table,
     tag_select,
 )
 
-SPIDER_FORM = {'new': True, 'check': True, 'all': False, 'upload': True}  # Update database options, kept across pages
+SPIDER_FORM = {'new': True, 'check': True, 'all': False, 'upload': True}  # Update database options, by default
+_SPIDER: dict[str, dict] = {}  # Update database options per browser, kept across its pages
 
 
 @ui.page('/sets/')
@@ -71,8 +73,9 @@ async def sets_page():
     view = {'set': None, 'mtime': None}
     if CONVERT not in PARSERS:
         load_parser(CONVERT)
-    fields, values = form_state(CONVERT, CONVERT_SET_ARGS)
-    spider = SPIDER_FORM
+    browser = app.storage.browser['id']  # Each browser has its own options
+    fields, values = form_state(CONVERT, CONVERT_SET_ARGS, browser)
+    spider = _SPIDER.setdefault(browser, dict(SPIDER_FORM))
 
     def refresh_rows():
         """Push the rows whose action, QA, reports or tags changed, keeping the grid's filters, sort and scroll."""
@@ -154,7 +157,7 @@ async def sets_page():
         if err := argv_error(PARSERS[CONVERT], argv):
             ui.notify(f'Not converted: {err}', type='negative')
             return
-        TOOLS.add(Job(conv, CONVERT, argv))
+        TOOLS.add(Job(conv, CONVERT, argv, by=reviewer()))
         ui.notify(f'Converting set {row["set_id"]}: its log is on the Job history page')
         refresh_rows()
 
@@ -177,7 +180,7 @@ async def sets_page():
         argv += ['--no-skip-existing'] * (spider['new'] and spider['all'])
         argv += ['--no-upload'] * (not spider['upload'])
         # Always a new job: finished runs stay in TOOLS.runs, so checking only for a run would never queue another
-        TOOLS.add(Job(d, SPIDER, argv))
+        TOOLS.add(Job(d, SPIDER, argv, by=reviewer()))
         ui.notify('Updating the database: its log is on the Job history page')
 
     async def on_cell(e):

@@ -22,6 +22,7 @@ COLUMNS = [
     {'field': 'finished', 'headerName': 'Finished', 'width': 150, 'sort': 'desc'},  # 'YYYY-MM-DD HH:MM' sorts as text
     {'field': 'job', 'headerName': 'Job', 'width': 340, 'tooltipField': 'job'},
     {'field': 'status', 'headerName': 'Status', 'width': 130, ':cellRenderer': 'reportUI.jobStatus'},
+    {'field': 'by', 'headerName': 'By', 'width': 80, 'headerTooltip': 'Who queued it (their reviewer initials)'},
     {'field': 'took', 'headerName': 'Took', 'width': 100},
     {'field': 'peak', 'headerName': 'Peak memory', 'width': 130},
     # One line per row: the whole command is above the job's log, and the search covers it
@@ -53,7 +54,7 @@ def history_row(i: int, rec: dict) -> dict:
     r = history_run(rec)
     when = datetime.fromtimestamp(r.finished or r.started).strftime('%Y-%m-%d %H:%M')
     return {
-        'id': i, 'kind': 'tool' if is_tool(r) else 'report', 'finished': when, 'job': job_label(r), 'status': r.status, 'took': r.elapsed,
+        'id': i, 'kind': 'tool' if is_tool(r) else 'report', 'finished': when, 'job': job_label(r), 'status': r.status, 'by': r.by, 'took': r.elapsed,
         'peak': gib(r.peak_rss) if r.peak_rss else '', 'command': r.command,
     }
 

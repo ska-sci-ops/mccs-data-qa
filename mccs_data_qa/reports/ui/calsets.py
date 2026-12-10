@@ -14,6 +14,7 @@ Calibration browser's grid, read from `<db>/calibration_sets.xlsx`.
 """
 
 import contextlib
+import fcntl
 import functools
 import json
 import os
@@ -37,7 +38,7 @@ from mccs_data_qa.reports.ui.argparse_form import (
     hidden_dests,
 )
 from mccs_data_qa.reports.ui.disk import disk_cache, disk_changed, read_json, read_yaml, refresh_sets, set_cache, set_of_file, write_json
-from mccs_data_qa.reports.ui.jobs import Job, JobQueue, Run, ago, module_of
+from mccs_data_qa.reports.ui.jobs import RUNNING_ELSEWHERE, Job, JobQueue, Run, ago, module_of
 
 # The report scripts are imported here to rebuild comparison pages, which only save plots
 os.environ.setdefault('MPLBACKEND', 'Agg')
@@ -231,10 +232,11 @@ def set_argv(job: ReportJob) -> list[str]:
     return argv + ['--caldir', *map(str, cals)] + (['--delay-caldir', *map(str, delay)] if delay else [])
 
 
-def report_form(name: str) -> tuple[list[Field], dict]:
-    """Form fields of a report's script, without the set-derived ones, and their values. Its parser must be loaded."""
+def report_form(name: str, key: str = '') -> tuple[list[Field], dict]:
+    """Form fields of a report's script, without the set-derived ones, and their values (kept per key, e.g. per
+    browser). Its parser must be loaded."""
     script = SCRIPTS[name]
-    return form_state(module_of(script), SET_ARGS)
+    return form_state(module_of(script), SET_ARGS, key)
 
 
 def form_argv(fields: list[Field], values: dict) -> list[str]:
@@ -288,6 +290,8 @@ def run_now_blocked(job: ReportJob) -> str:
     # A folder clashes if a live run writes it or a folder above it (e.g. delay_fit/ over delay_fit/<run>)
     if any(p in live or live & set(p.parents) for p in _writes(job) | _reads(job)):
         return 'A running report uses its folders'
+    if any(busy_elsewhere(p) for p in _writes(job) | _reads(job)):
+        return 'Another UI is running a report in its folders'
     return ''
 
 
@@ -298,8 +302,14 @@ def _after_run(r: Run):
 
 
 # Reports, shared across sets; conversions and database updates, alongside. Each runs max_jobs at once
+def tool_blocked(job: Job) -> str:
+    """Why a conversion or database update can't start now: another UI on the root is running it, or ''."""
+    r = Run.load(job.dir, with_log=False)  # Not cached: the database update's folder is in no set
+    return 'Another UI is running it' if r is not None and r.running_elsewhere() else ''
+
+
 REPORTS = JobQueue('reports', ready=cal_ready, blocked=run_now_blocked, on_finished=_after_run)
-TOOLS = JobQueue('tools')
+TOOLS = JobQueue('tools', blocked=tool_blocked)
 
 
 def job_from_spec(spec: dict) -> Job:
@@ -604,14 +614,18 @@ def all_tags() -> list[str]:
 
 def save_set_tags(name: str, tags: list[str]):
     """Write the tags of the set in the folder of this name: '#DCP night' is stored as 'dcp-night'."""
-    # Read-modify-write without a lock, fine for the one UI process; add a lock if several write
     clean = clean_tags(tags)
-    data = dict(all_set_tags())  # Copy: the cached dict must not change
-    if clean:
-        data[name] = clean
-    else:
-        data.pop(name, None)
-    write_json(tags_path(), data, indent=1, sort_keys=True)
+    lock = tags_path().with_name('.set_tags.lock')  # Not the tags file: write_json() replaces that
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, 'a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # Other UIs on the root save tags too: read and write theirs in turn
+        _read_tags.cache_clear()
+        data = dict(all_set_tags())  # Copy: the cached dict must not change
+        if clean:
+            data[name] = clean
+        else:
+            data.pop(name, None)
+        write_json(tags_path(), data, indent=1, sort_keys=True)
     # A save within the file's mtime resolution (coarse on some NFS) would otherwise read the cache from before it
     _read_tags.cache_clear()
 
@@ -701,6 +715,17 @@ def unfinished(d: Path) -> str:
     return r.status if r is not None and r.status != 'done' else ''
 
 
+def busy_elsewhere(d: Path) -> bool:
+    """Whether another UI on the root (or a UI that stopped) is running a report or conversion in a folder.
+
+    The cached unfinished() answers no at once; a yes is checked again, as that run may have stopped since.
+    """
+    if unfinished(d) != RUNNING_ELSEWHERE:
+        return False
+    r = Run.load(d, with_log=False)
+    return r is not None and r.running_elsewhere()
+
+
 def fit_runs(setdir: Path) -> list[Path]:
     """Calibration runs of a set delay fit can read, done or coming: those not marked QA fail, nor left unfinished."""
     coming = cal_runs_coming(setdir)
@@ -734,7 +759,7 @@ def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> 
     failed = [x.name for x in paths if failed_cal(x)] if name == 'delay_fit' else []
     # A calibration killed part-way can still hold some stations' cal files
     cut = [f'{x.name} ({u})' for x in paths if x not in coming and (u := unfinished(x))]
-    busy = REPORTS.position(d) or (d in REPORTS.runs and REPORTS.runs[d].live)
+    busy = REPORTS.position(d) or (d in REPORTS.runs and REPORTS.runs[d].live) or busy_elsewhere(d)
     reason = (
         unavailable(setdir, name, values)
         or ('No calibration run picked.' if name in NEEDS_CAL and not cal_names else '')
@@ -759,6 +784,11 @@ def cal_in_use(d: Path) -> str:
         return 'It is queued, or a queued report reads it.'
     if any(r.dir == d or str(d) in r.argv for r in REPORTS.live()):
         return 'It is running, or a running report reads it.'
+    readers = [report_dir(set_of(d), n) for n in (*NEEDS_CAL, *OPTIONAL_CAL)]
+    if busy_elsewhere(d) or any(
+        busy_elsewhere(x) and (r := Run.load(x, with_log=False)) and str(d) in r.argv for x in readers
+    ):
+        return 'Another UI is running it, or a report that reads it.'
     return ''
 
 
@@ -796,6 +826,8 @@ def set_in_use(s: Path) -> str:
     tools = [*TOOLS.live(), *TOOLS.jobs]
     if touches([r.dir for r in tools]) or any(names(r) for r in tools):
         return 'A conversion is running or queued on it.'
+    if any((r := Run.load(p.parent, with_log=False)) and r.running_elsewhere() for p in s.glob('reports/**/run.json')):
+        return 'Another UI is running a report or conversion on it.'
     return ''
 
 
