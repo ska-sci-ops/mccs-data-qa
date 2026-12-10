@@ -161,6 +161,7 @@ PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
     'sets/': ('Calibration browser', 'table_view', 'Browse, convert and update the calibration sets'),
     'jobs/': ('Job history', 'history', 'Every finished job, and the logs of conversions and database updates'),
+    'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv)'),
 }
 
 
@@ -768,7 +769,7 @@ app.on_shutdown(stop_all)
 
 
 def main():
-    from mccs_data_qa.reports.ui import calibration_browser, job_history  # noqa: F401  Register the sets/ and jobs/ pages; they import this module
+    from mccs_data_qa.reports.ui import calibration_browser, job_history, observation_log  # noqa: F401  Register the sets/, jobs/ and observations/ pages; they import this module
 
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument(
