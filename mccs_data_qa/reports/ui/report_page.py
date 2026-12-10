@@ -12,10 +12,12 @@ below; the template lays out the page:
 Make one instance per page load: `@ui.page('/') def index(): MyPage().build()`.
 """
 
+import asyncio
 import itertools
 import re
 import shlex
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -776,8 +778,6 @@ class ReportPage:
             ui.notify(f'Not queued: {err}', type='negative')
             return
         items = sorted((p for p in s.parent.iterdir() if self.is_item(p)), key=self.sort_key)
-        # Reads each item's files
-        states = await run.io_bound(lambda: [self.batch_state(p, task, values, names) for p in items])
         boxes = {}
         with ui.dialog() as dialog, ui.card().classes('w-[40rem] max-w-full'):
             ui.label(f'Batch {task.title}').classes('text-h6')
@@ -792,7 +792,41 @@ class ReportPage:
                 ui.button('All', on_click=lambda: tick_all(True)).props('flat dense no-caps')
                 ui.button('None', on_click=lambda: tick_all(False)).props('flat dense no-caps')
             # Tall list with tight rows, so many items fit on screen at once
-            with ui.scroll_area().classes('w-full h-[65vh] border rounded'), ui.column().classes('w-full gap-0'):
+            with ui.scroll_area().classes('w-full h-[65vh] border rounded'):
+                # Shown at once: the dialog opens before the items' files are read
+                with ui.row().classes('items-center gap-2 q-pa-md') as loading:
+                    ui.spinner(size='sm')
+                    ui.label(f'Reading {len(items)} {self.items_noun}...').classes('text-grey-7')
+                listing = ui.column().classes('w-full gap-0')
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
+                go = ui.button('Queue', icon='playlist_add', on_click=lambda: dialog.submit(True)).props('unelevated no-caps')
+                go.set_enabled(False)
+
+        def tick_all(on: bool):
+            for b in boxes.values():
+                b.value = on
+
+        def count():
+            n = sum(b.value for b in boxes.values())
+            go.set_text(f'Queue {n} run{"s" * (n != 1)}')
+            go.set_enabled(n > 0)
+
+        def read_all() -> list:
+            # Latency of the disk, not the CPU, so the items are read side by side
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                return list(pool.map(lambda p: self.batch_state(p, task, values, names), items))
+
+        async def fill():
+            try:
+                states = await run.io_bound(read_all)
+            except Exception as err:
+                with listing:  # A task has no slot of its own
+                    ui.notify(f'Cannot read the {self.items_noun}: {err!r}', type='negative')
+                dialog.submit(False)
+                return
+            loading.delete()
+            with listing:
                 for p, (reason, overwrites, last) in zip(items, states, strict=True):
                     with ui.row().classes('w-full items-center no-wrap gap-2'):
                         # Ticked if never run, or its last run didn't finish; a finished report is kept unless ticked
@@ -804,21 +838,11 @@ class ReportPage:
                         # A run that didn't finish stands out from a routine re-run
                         tone = 'text-orange-9' if reason else 'text-negative text-weight-bold' if last else 'text-grey-7'
                         ui.label(note).classes(f'text-xs {tone}')
-            with ui.row().classes('w-full justify-end'):
-                ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
-                go = ui.button(icon='playlist_add', on_click=lambda: dialog.submit(True)).props('unelevated no-caps')
+            count()
 
-        def tick_all(on: bool):
-            for b in boxes.values():
-                b.value = on
-
-        def count():
-            n = sum(b.value for b in boxes.values())
-            go.set_text(f'Queue {n} run{"s" * (n != 1)}')
-            go.set_enabled(n > 0)
-
-        count()
+        filling = asyncio.create_task(fill())
         ok = await dialog
+        filling.cancel()  # Cancelled while still reading: the result is dropped
         dialog.delete()
         if not ok:
             return

@@ -83,7 +83,7 @@ INFO = {
         'Checks every antenna for faults and lists the suspects; a calibration run adds delay checks.',
     ),
 }
-SET_ARGS = ('datadir', 'eb', 'outdir', 'caldir', 'delay_caldir', 'fitdir')  # Filled in from the selected set
+SET_ARGS = ('datadir', 'eb', 'outdir', 'caldir', 'delay_caldir', 'fitdir', 'db')  # Filled in from the selected set
 # Form fields shown only for these --cal-model values
 CAL_MODEL_ONLY = {
     'sky_model': ('sun+sky', 'sky'),
@@ -220,6 +220,8 @@ def set_argv(job: ReportJob) -> list[str]:
     args = {'datadir': job.set, 'eb': '*', 'outdir': report_dir(job.set, job.name)}
     if job.name == 'delay_compare':
         args['fitdir'] = report_dir(job.set, 'delay_fit')
+    if job.name == 'diagnose':
+        args['db'] = STATE['db']  # Its per-antenna tables, kept for trends across sets
     argv = [f'--{k}={v}' for k, v in args.items()]
     if not job.caldirs:
         return argv
