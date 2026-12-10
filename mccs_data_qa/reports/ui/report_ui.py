@@ -53,6 +53,7 @@ from mccs_data_qa.reports.ui.calsets import (
     SET_QA,
     SET_YAML,
     STATE,
+    nav,
     TOOLS,
     all_tags,
     by_line,
@@ -87,6 +88,7 @@ from mccs_data_qa.reports.ui.calsets import (
     station_marks,
     tool_label,
 )
+from mccs_data_qa.reports.ui import disk
 from mccs_data_qa.reports.ui.disk import read_json
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.jobs import QUEUES, Job, Run, ago, module_of, stop_all
@@ -160,6 +162,7 @@ PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
     'sets/': ('Calibration browser', 'table_view', 'Browse, convert and update the calibration sets'),
     'jobs/': ('Job history', 'history', 'Every finished job, and the logs of conversions and database updates'),
+    'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv)'),
 }
 
 
@@ -270,7 +273,8 @@ class CalibrationPage(ReportPage):
                     card=self.calibration_card if name == 'calibration' else None,
                 )
             )
-        super().__init__(STATE, REPORTS, tasks)
+        super().__init__(nav(), REPORTS, tasks)
+        self.browser = app.storage.browser['id']  # Each browser has its own form options
 
     # --- Hooks ---
 
@@ -303,7 +307,7 @@ class CalibrationPage(ReportPage):
         return calsets.folder_set_row(p)
 
     def form(self, task: Task):
-        return calsets.report_form(task.name)
+        return calsets.report_form(task.name, self.browser)
 
     def form_argv(self, fields, values):
         return calsets.form_argv(fields, values)
@@ -398,7 +402,7 @@ class CalibrationPage(ReportPage):
         offer_resume()
 
     def queue_views(self) -> list[QueueView]:
-        return queue_views(self.show, lambda r: (STATE.update(show_tool=r), ui.navigate.to('jobs/')))
+        return queue_views(self.show, lambda r: (nav().update(show_tool=r), ui.navigate.to('jobs/')))
 
     def tick_extra(self):
         if 'calibration' in self.cards and self.cal_list_state(self.item) != self.view.get('cal_list'):
@@ -681,8 +685,8 @@ class CalibrationPage(ReportPage):
             ui.notify(f'Not deleted: {err}', type='warning')
             return
         self.forget(lambda d: s in d.parents)
-        if STATE['set'] == s:
-            STATE['set'] = None
+        if self.state['set'] == s:
+            self.state['set'] = None
         ui.notify(f'Deleted set {s.name}')
         self.refresh_all()
         self.pick_options_update()
@@ -760,14 +764,24 @@ def folder_columns() -> list[dict]:
     ]
 
 
+async def watch_changes():
+    """Read again the sets other UIs on the root changed, and a few of the oldest reads (see disk.py)."""
+    changed = await run.io_bound(disk.tail_changes)
+    await run.io_bound(lambda: (disk.refresh_sets(changed), disk.sweep()))
+
+
 app.on_startup(preload_parsers)
+app.on_startup(lambda: disk.start_changes(STATE['root']))
+app.timer(disk.WARM_EVERY, watch_changes)
+# Start what can start: a job held back by another UI's run starts once that run ends, which no event here signals
+app.timer(5.0, lambda: [q.start() for q in QUEUES])
 app.on_startup(lambda: load_max_jobs(QUEUES))
 app.on_startup(jobs.load_interrupted)
 app.on_shutdown(stop_all)
 
 
 def main():
-    from mccs_data_qa.reports.ui import calibration_browser, job_history  # noqa: F401  Register the sets/ and jobs/ pages; they import this module
+    from mccs_data_qa.reports.ui import calibration_browser, job_history, observation_log  # noqa: F401  Register the sets/, jobs/ and observations/ pages; they import this module
 
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument(
@@ -779,9 +793,10 @@ def main():
     )
     cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder of the eb-* DAQ folders')
     opts = cli.parse_known_args()[0]
-    STATE['dir'] = STATE['root'] = opts.root.expanduser().resolve()
+    STATE['root'] = opts.root.expanduser().resolve()
     STATE['db'], STATE['daq_dir'] = opts.db.expanduser().resolve(), opts.daq_dir.expanduser()
     jobs.HISTORY = STATE['root'] / jobs.HISTORY_NAME
+    jobs.UI_ID += f'-{opts.port}'  # Its saved jobs, apart from those of other UIs on the root
     if hub := os.environ.get('JUPYTERHUB_SERVICE_PREFIX'):
         print(f'In JupyterHub, open {hub}proxy/{opts.port}/ (needs jupyter-server-proxy)', flush=True)
     # 127.0.0.1, as the default 0.0.0.0 would expose a no-login launcher of arbitrary report jobs

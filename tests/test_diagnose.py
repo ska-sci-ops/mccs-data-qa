@@ -4,6 +4,7 @@ from mccs_data_qa.reports.diagnose import (
     GRADE_HEX,
     Findings,
     antenna_matrix,
+    antenna_table,
     bandpass_stats,
     holo_stats,
     robust_z,
@@ -99,3 +100,19 @@ def test_findings_grade_matrix():
     assert m.count(GRADE_HEX[2]) == 3 and m.count(GRADE_HEX[1]) == 1
     assert m.count(GRADE_HEX[-1]) == 2 * len(CHECKS)  # The flagged antenna, every check
     assert 'X and Y swapped' in m
+
+
+def test_antenna_table():
+    ants = np.array(['a1', 'a2', 'a3'])
+    f = Findings('s8-1', ants, 'uvdist')
+    f.add('low_corr', [True, False, False], [True, False, False], np.array([0.1, 1.0, 0.9]), 'X', '5σ')
+    f.add('swap', [False, True, False], [False, True, False], np.array([1.0, 90, 1.1]), 'XY', '10')
+    # Every antenna's value is kept, not only the failures'; a both-pol finding fills both pols
+    assert np.allclose(f.values['corr'][:, 0], [0.1, 1.0, 0.9]) and np.isnan(f.values['corr'][:, 1]).all()
+    assert np.allclose(f.values['cross_ratio'], [[1, 1], [90, 90], [1.1, 1.1]])
+    t = antenna_table(ants, np.array([False, False, True]), {'uvdist': f})
+    assert t[['antenna', 'pol']].values.tolist() == [[a, p] for a in ants for p in 'XY']
+    assert t['grade_uvdist'].tolist()[:4] == [2, 0, 2, 2]
+    assert t['grade_uvdist'].iloc[4:].isna().all()  # The flagged antenna has no grade
+    assert t['grade_holography'].isna().all()  # Not run
+    assert t.loc[(t.antenna == 'a2') & (t.pol == 'Y'), 'cross_ratio'].item() == 90

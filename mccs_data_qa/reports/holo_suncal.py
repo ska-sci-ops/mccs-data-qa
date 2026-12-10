@@ -28,7 +28,6 @@ from mccs_data_qa.reports.delay_fit_report import (
 )
 from loguru import logger
 from mccs_data_qa.reports.report import (
-    AA1_GRID,
     BEAMS,
     calibrate_sweep,
     channel_at,
@@ -37,6 +36,7 @@ from mccs_data_qa.reports.report import (
     guarded,
     holo_run,
     input_parser,
+    obs_start,
     parse_flag_freqs,
     read_station,
 )
@@ -259,6 +259,7 @@ def holo_suncal(
         ('farfield', 'Beam pattern', errors + cluster_tabs('farfield', farfields)),
     ]
 
+    utc0, lst0 = obs_start(read_station(files[0], ignore_static_flags))
     index_fn = delay_fit_report(
         results,
         rundir,
@@ -266,6 +267,7 @@ def holo_suncal(
         extra_tabs=extra_tabs,
         title='Sun Holography Calibration Report',
         cli_args=cli_args,
+        info=[('UTC start', utc0), ('LST start', lst0)],
     )
     write_summary(outdir)
     return index_fn
@@ -305,7 +307,7 @@ def main():
     p = build_parser()
     args = p.parse_args()
     flag_freqs = parse_flag_freqs(p, args.flag_freqs)
-    files = find_station_files(p, args, AA1_GRID)
+    files = find_station_files(p, args)
 
     index_fn = holo_suncal(
         files,

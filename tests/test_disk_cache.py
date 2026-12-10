@@ -47,6 +47,57 @@ def test_disk_cache(tmp_path, monkeypatch):
     assert slow() == 'old' and reads.count('slow') == 2  # Read again: the overtaken read wasn't kept
 
 
+def test_set_cache(tmp_path, monkeypatch):
+    """ A set's reads are kept until it changes: dropped by this process's writes to it, read again by
+    refresh_sets() and, oldest first, by sweep(); other sets' reads are kept. """
+    monkeypatch.setattr(disk, 'SET_CACHE_ON', True)
+    monkeypatch.setitem(disk.CHANGES, 'dir', None)  # Not shared with other UIs here
+    reads = []
+
+    @disk.set_cache
+    def read(path):
+        reads.append(path)
+        return path.exists()
+
+    a, b = tmp_path / 'a', tmp_path / 'b'
+    pa, pb = a / 'reports' / 'quicklook' / 'index.html', b / 'reports' / 'quicklook' / 'index.html'
+    assert read(pa) is False and read(pb) is False and read(pa) is False and len(reads) == 2
+    pa.parent.mkdir(parents=True)
+    pa.touch()
+    assert read(pa) is False  # Another process's change: kept until told
+    disk.refresh_sets([a])
+    assert read(pa) is True and reads.count(pa) == 2 and reads.count(pb) == 1  # Only set a read again
+    disk.write_json(a / 'reports' / 'set_qa.json', {})  # This process's write drops set a's reads
+    pa.unlink()
+    assert read(pa) is False and reads.count(pa) == 3 and reads.count(pb) == 1
+    pb.parent.mkdir(parents=True)
+    pb.touch()
+    disk.sweep(1)  # The oldest read, set b's
+    assert read(pb) is True and reads.count(pb) == 2
+
+
+def test_changes_shared(tmp_path, monkeypatch):
+    """ Each UI appends the sets it changes to its own file; another UI reads only the new whole lines. """
+    for k, v in {'dir': None, 'root': None, 'seen': {}}.items():
+        monkeypatch.setitem(disk.CHANGES, k, v)
+    d = tmp_path / '.ui-changes'
+    d.mkdir()
+    (d / 'other-1.log').write_text('1\tset_old\n')  # From before this UI started: not read
+    disk.start_changes(tmp_path)
+    assert disk.tail_changes() == []
+
+    disk.announce(tmp_path / 'set_mine')  # This UI's own changes aren't read back
+    with open(d / 'other-1.log', 'a') as f:
+        f.write('2\tset_a\n3\tset_b\n4\tset_')  # The last line is still being written
+    (d / 'other-2.log').write_text('5\t/abs/set_c\n')  # A UI started since
+    assert disk.tail_changes() == [Path('/abs/set_c'), tmp_path / 'set_a', tmp_path / 'set_b']
+    with open(d / 'other-1.log', 'a') as f:
+        f.write('c\n')
+    assert disk.tail_changes() == [tmp_path / 'set_c']
+    assert disk.tail_changes() == []
+    assert (d / disk.CHANGES['me']).read_text().endswith('\tset_mine\n')
+
+
 def test_run_log_capped(monkeypatch):
     """ A run keeps its last LOG_TAIL lines, and a viewer gets only the lines it hasn't seen. """
     r = Run(Path('/x'), 'x', [], 0)

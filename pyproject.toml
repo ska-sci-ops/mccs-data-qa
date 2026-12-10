@@ -33,6 +33,8 @@ dependencies = [
     "scipy ; python_version >= '3.12'",
     "healpy ; python_version >= '3.12'",
     "jax ; python_version >= '3.12'",
+    # Diagnose writes its per-antenna results as Parquet, for trends across sets
+    "pyarrow>=21 ; python_version >= '3.12'",
 ]
 
 [project.optional-dependencies]

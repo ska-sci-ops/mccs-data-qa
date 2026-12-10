@@ -707,3 +707,17 @@ def test_holo_runs(tmp_path):
     assert not calsets.report_ran(tmp_path, 'holo_suncal')
     (holo / 'index.html').touch()
     assert calsets.report_ran(tmp_path, 'holo_suncal')
+
+
+def test_form_values_per_key():
+    """Each browser keeps its own form values: one user's options don't change another's run."""
+    from mccs_data_qa.reports.ui import argparse_form as af
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--model', default='sky')
+    af.PARSERS['test.per_key'] = parser
+    _, a = af.form_state('test.per_key', (), 'browser-a')
+    _, b = af.form_state('test.per_key', (), 'browser-b')
+    a['model'] = 'sun'
+    assert b['model'] == 'sky'
+    assert af.form_state('test.per_key', (), 'browser-a')[1] is a

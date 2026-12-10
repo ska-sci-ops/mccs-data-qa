@@ -21,6 +21,11 @@ An antenna fails a check when it is a robust outlier (median and MAD) within its
 check has one, also beyond an absolute limit. The report lists the failures, gives a pass, warn or fail
 matrix of every antenna, and writes the failures to `issues.csv`.
 
+For trends across sets it also writes `antennas.parquet`, every antenna's measured values and grades,
+and `checks.parquet`, which checks ran on each station; with --db, copies of both go to
+`DB/diagnose/antennas/<set>.parquet` and `DB/diagnose/checks/<set>.parquet`, where Delete reports
+does not reach them and a re-run of the set replaces them.
+
 Usage:
     python -m mccs_data_qa.reports.diagnose --datadir DIR --eb '*' --outdir diagnose [--caldir calibration/RUN]
 """
@@ -30,17 +35,18 @@ import copy
 import csv
 import html
 import warnings
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
 import astropy.units as u
 import numpy as np
+import pandas as pd
 import pylab as plt
 from loguru import logger
 from mccs_data_qa.reports.delay_fit_report import _plot_delays, add_fit_args, check_channels, parse_ref_ant, pin_phase0
 from mccs_data_qa.reports.holo_suncal import DEFAULT_FREQ_MHZ, MIN_SUN_ALT, aperture_phase_range
 from mccs_data_qa.reports.report import (
-    AA1_GRID,
     args_table,
     bad_channel_times,
     channel_at,
@@ -85,24 +91,29 @@ CHECKS = {
     'time': 'Time stability',
     'cal': 'Calibration',
 }
-# Finding: (text, likely cause)
+# Finding: (text, likely cause, column of its measured value in antennas.parquet). Findings that test the
+# same value, such as low and high correlation, share a column.
 FINDINGS = {
-    'missing': ('Missing from the aperture', 'Dead or disconnected signal chain, or data from another input'),
-    'phase': ('Phase differs from its neighbours', 'Antenna out of position, or cable on the wrong input'),
-    'swap': ('X and Y swapped', 'Polarisations swapped between the antenna and the TPM'),
-    'low_corr': ('Low correlation', 'Dead, noisy or mis-wired input'),
-    'high_corr': ('Excess correlation', 'RFI or crosstalk in the signal chain'),
-    'no_signal': ('No signal', 'Signal chain off or disconnected'),
-    'level': ('Bandpass level differs from the station', 'Weak or noisy signal chain'),
-    'shape': ('Bandpass shape differs from the station', 'Reflection, filter fault or narrowband RFI'),
-    'power_var': ('Power varies between integrations', 'Intermittent fault, such as a loose connector'),
-    'corr_drop': ('Correlation drops between integrations', 'Intermittent fault, such as a loose connector'),
-    'cal_flag': ('Flagged by the calibration', 'See the other checks of this antenna'),
-    'gain': ('Gain amplitude differs from the station', 'Weak or noisy signal chain'),
-    'poor_fit': ('Poor delay fit', 'Broken or intermittent signal chain'),
-    'delay': ('Delay differs from the station', 'Cable of the wrong length'),
-    'delay_holo': ('Delay differs from the station', 'Cable of the wrong length, or antenna out of position'),
-    'xy_delay': ('X and Y delays differ', "Delay error in one polarisation's signal chain"),
+    'missing': ('Missing from the aperture', 'Dead or disconnected signal chain, or data from another input', 'amp_db'),
+    'phase': ('Phase differs from its neighbours', 'Antenna out of position, or cable on the wrong input', 'dphase_deg'),
+    'swap': ('X and Y swapped', 'Polarisations swapped between the antenna and the TPM', 'cross_ratio'),
+    'low_corr': ('Low correlation', 'Dead, noisy or mis-wired input', 'corr'),
+    'high_corr': ('Excess correlation', 'RFI or crosstalk in the signal chain', 'corr'),
+    'no_signal': ('No signal', 'Signal chain off or disconnected', 'no_signal'),
+    'level': ('Bandpass level differs from the station', 'Weak or noisy signal chain', 'bp_level_dex'),
+    'shape': ('Bandpass shape differs from the station', 'Reflection, filter fault or narrowband RFI', 'bp_ripple_dex'),
+    'power_var': ('Power varies between integrations', 'Intermittent fault, such as a loose connector', 'power_var_dex'),
+    'corr_drop': (
+        'Correlation drops between integrations', 'Intermittent fault, such as a loose connector', 'corr_drop_pct'
+    ),
+    'cal_flag': ('Flagged by the calibration', 'See the other checks of this antenna', 'cal_flag'),
+    'gain': ('Gain amplitude differs from the station', 'Weak or noisy signal chain', 'gain_amp'),
+    'poor_fit': ('Poor delay fit', 'Broken or intermittent signal chain', 'fit_coherence'),
+    'delay': ('Delay differs from the station', 'Cable of the wrong length', 'delay_dev_ns'),
+    'delay_holo': (
+        'Delay differs from the station', 'Cable of the wrong length, or antenna out of position', 'delay_dev_ns'
+    ),
+    'xy_delay': ('X and Y delays differ', "Delay error in one polarisation's signal chain", 'xy_delay_dev_ns'),
 }
 # Matrix cell colours, as the QA marks of report_ui: pass, warn, fail, not run, flagged in the station config
 GRADE_HEX = {0: '#71CC98', 1: '#F0EC74', 2: '#FF585D', None: '#E3E6EE', -1: '#8A8F99'}
@@ -139,20 +150,24 @@ class Findings:
     """The failures of one check on one station, and every antenna's grade in it.
 
     Grades are 0 (passed), 1 (passed, but more than halfway to failing) and 2 (failed), per antenna and
-    pol. A finding for both pols ('XY') grades both.
+    pol. A finding for both pols ('XY') grades both. `values` holds every antenna's measured value, (N_ant,
+    2) per column of FINDINGS, NaN for a pol the check did not measure.
     """
 
     def __init__(self, station: str, ants: np.ndarray, check: str):
         self.station, self.ants, self.check = station, ants, check
         self.rows = []
         self.grade = np.zeros((len(ants), 2), dtype=int)
+        self.values = {}
 
     def add(self, finding: str, fail, warn, values, pol: str, limit: str, fmt: str = '.3g', unit: str = ''):
         """Record the antennas in `fail` as failures, and grade every antenna on `fail` and `warn`."""
         fail, warn = np.asarray(fail, bool), np.asarray(warn, bool)
         cols = {'X': [0], 'Y': [1]}.get(pol, [0, 1])
         self.grade[:, cols] = np.maximum(self.grade[:, cols], np.where(fail, 2, np.where(warn, 1, 0))[:, None])
-        text, cause = FINDINGS[finding]
+        text, cause, col = FINDINGS[finding]
+        v = self.values.setdefault(col, np.full((len(self.ants), 2), np.nan))
+        v[:, cols] = np.asarray(values, dtype='float64')[:, None]
         self.rows += [
             dict(
                 zip(
@@ -442,7 +457,7 @@ def check_bandpass(aa, ants, ant_flags, thr, lim, chan_flags, plotdir):
     for p, pol in enumerate(POLS):
         level, ripple = s['level'][:, p], s['ripple'][:, p]
         dead = ~np.isfinite(level) & ~ant_flags
-        out.add('no_signal', dead, dead, level, pol, '')
+        out.add('no_signal', dead, dead, dead.astype(float), pol, '', '.0f')
         lvl = (np.abs(robust_z(level, ant_flags)) > thr) & (np.abs(level) > dex) & ~ant_flags
         rip = (robust_z(ripple, ant_flags) > thr) & (ripple > dex) & ~ant_flags
         out.add('level', lvl, np.abs(level) > dex / 2, level, pol, f'{dex:g} dex, {thr:g}σ', '.2f', ' dex')
@@ -536,7 +551,7 @@ def check_cal(cal, name, ants, ant_flags, thr, lim, fit_kwargs, zero_phase0, fla
     amp = _nanmedian(np.where(g > 0, g, np.nan), axis=0)  # (N_ant, 2)
     out = Findings(name, ants, 'cal')
     cal_flags = cal.flags.antenna.values & ~ant_flags
-    out.add('cal_flag', cal_flags, cal_flags, np.zeros(len(ants)), 'XY', '', '.0f')
+    out.add('cal_flag', cal_flags, cal_flags, cal.flags.antenna.values.astype(float), 'XY', '', '.0f')
     excl = ant_flags | cal.flags.antenna.values
     for p, pol in enumerate(POLS):
         z = np.abs(robust_z(np.log(amp[:, p]), excl))
@@ -699,6 +714,41 @@ MATRIX_CSS = (
 )
 
 
+def antenna_table(ants: np.ndarray, ant_flags: np.ndarray, found: dict) -> pd.DataFrame:
+    """One row per antenna and pol: every measured value, and each check's grade.
+
+    Args:
+        ants (np.ndarray): Antenna names.
+        ant_flags (np.ndarray): Antennas flagged in the station configuration.
+        found (dict): Per check in CHECKS that ran, its `Findings`.
+
+    Returns:
+        table (pd.DataFrame): Columns antenna, pol, flagged, grade_<check> (0 passed, 1 warn, 2 failed; NA
+            when the check did not run or the antenna is flagged) and the value columns of FINDINGS.
+    """
+    flagged = np.repeat(ant_flags, 2)
+    cols = {'antenna': np.repeat(ants, 2), 'pol': np.tile(POLS, len(ants)), 'flagged': flagged}
+    for key in CHECKS:
+        g = found[key].grade.ravel().astype(float) if key in found else np.full(len(flagged), np.nan)
+        cols[f'grade_{key}'] = pd.Series(np.where(flagged, np.nan, g)).astype('Int8')
+    for f in found.values():
+        cols |= {col: v.ravel() for col, v in f.values.items()}
+    return pd.DataFrame(cols)
+
+
+def write_tables(antennas: pd.DataFrame, checks: pd.DataFrame, out: Path, db: str | None, set_name: str):
+    """Write antennas.parquet and checks.parquet to `out`, and with a `db` folder a copy of each per set."""
+    dirs = [(out / 'antennas.parquet', out / 'checks.parquet')]
+    if db:
+        dirs.append(tuple(Path(db) / 'diagnose' / kind / f'{set_name}.parquet' for kind in ('antennas', 'checks')))
+    for ant_fn, chk_fn in dirs:
+        ant_fn.parent.mkdir(parents=True, exist_ok=True)
+        chk_fn.parent.mkdir(parents=True, exist_ok=True)
+        antennas.to_parquet(ant_fn, index=False)
+        checks.to_parquet(chk_fn, index=False)
+        logger.info(f'Wrote {ant_fn} and {chk_fn}')
+
+
 def diagnose(
     files: list[str],
     outdir: str = 'diagnose',
@@ -711,8 +761,9 @@ def diagnose(
     flag_freqs: list | None = None,
     ignore_static_flags: bool = False,
     cli_args: dict | None = None,
+    db: str | None = None,
 ) -> Path:
-    """Run the checks on each station and write `outdir/index.html` and `outdir/issues.csv`.
+    """Run the checks on each station and write `outdir/index.html`, `issues.csv` and the Parquet tables.
 
     Args:
         files (list): UVX files, one per station.
@@ -727,6 +778,7 @@ def diagnose(
         flag_freqs (list): (start, stop) Quantity ranges left out of the bandpass and delay fits.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX files.
         cli_args (dict): Command-line arguments for the Settings tab.
+        db (str): Database folder for a copy of the Parquet tables, see `write_tables()`; None for none.
 
     Returns:
         index_fn (Path): The report page.
@@ -741,6 +793,7 @@ def diagnose(
     notes = {k: [] for k in CHECKS}
     errors = dict.fromkeys(CHECKS, '')
     chans = {}  # Frequency (MHz) used per station
+    ant_tables, check_rows = [], []
 
     # Stations run one at a time, holding one sweep in memory; run_in_parallel them if too slow
     for fn in files:
@@ -797,7 +850,7 @@ def diagnose(
                 positions, plotdir,
             ),
         }  # fmt: skip
-        grades, rows = {}, []
+        grades, rows, found = {}, [], {}
         for key, check in checks.items():
             logger.info(f'{name}: {CHECKS[key]}')
             # A check that fails (e.g. on NaN data) shows as an error card, and the others still run
@@ -805,14 +858,20 @@ def diagnose(
             grades[key] = None
             if not ok:
                 errors[key] += res
+                status = ('error', 'the check raised an error; see the log')
             elif isinstance(res, NotRun):
                 notes[key].append(f'{name}: not run, as {res}.')
+                status = ('not_run', str(res))
             else:
                 rows += res[0].rows
                 grades[key] = res[0].grade
+                found[key] = res[0]
                 plots[key][name] = res[1]
+                status = ('ran', '')
+            check_rows.append({'station': name, 'check': key, 'status': status[0], 'reason': status[1]})
         all_issues += rows
         matrices[name] = antenna_matrix(ants, ant_flags, grades, rows)
+        ant_tables.append(antenna_table(ants, ant_flags, found).assign(station=name))
         del aa, checks  # Free the sweep before reading the next
 
     if not metas:
@@ -823,6 +882,29 @@ def diagnose(
         w = csv.DictWriter(fh, ISSUE_COLS)
         w.writeheader()
         w.writerows(all_issues)
+
+    # Each row carries its run, so that tables of many sets concatenate into one that explains itself
+    set_name = Path(files[0]).resolve().parent.name
+    run = {
+        'set': set_name,
+        'diagnosed_utc': pd.Timestamp(datetime.now(timezone.utc)).tz_localize(None),
+        'cal_run': Path(caldir).name if caldir else None,
+        'sigma_thr': float(sigma_thr),
+        'version': show_version(),
+    }
+    station_cols = pd.DataFrame(
+        {
+            'station': list(metas),
+            'obs_utc_start': pd.to_datetime([str(m['UTC start']) for m in metas.values()]),
+            'lst_start_hr': pd.to_timedelta([str(m['LST start']) for m in metas.values()]) / pd.Timedelta(hours=1),
+            'freq_mhz': [float(chans[s]) for s in metas],
+        }
+    )
+    antennas = station_cols.merge(pd.concat(ant_tables, ignore_index=True), on='station').assign(**run)
+    checks_df = station_cols.merge(pd.DataFrame(check_rows), on='station').assign(**run)
+    lead = ['set', 'station', 'antenna', 'pol', 'obs_utc_start']
+    antennas = antennas[lead + [c for c in antennas.columns if c not in lead]]
+    write_tables(antennas, checks_df, out, db, set_name)
 
     stations = list(metas)
     counts = table(
@@ -891,6 +973,11 @@ def build_parser() -> argparse.ArgumentParser:
     io.add_argument(
         '--caldir', default=None, help='Calibration run folder of {station}.cal files; without one, no cal check'
     )
+    io.add_argument(
+        '--db',
+        default=None,
+        help='Database folder: also write the Parquet tables to DB/diagnose/{antennas,checks}/<set>.parquet',
+    )
     g = p.add_argument_group('checks')
     g.add_argument(
         '--freq-mhz',
@@ -919,7 +1006,7 @@ def main():
     p = build_parser()
     args = p.parse_args()
     flag_freqs = parse_flag_freqs(p, args.flag_freqs)
-    files = find_station_files(p, args, AA1_GRID)
+    files = find_station_files(p, args)
     index_fn = diagnose(
         files,
         outdir=args.outdir,
@@ -936,6 +1023,7 @@ def main():
         flag_freqs=flag_freqs,
         ignore_static_flags=args.ignore_static_flags,
         cli_args=vars(args),
+        db=args.db,
     )
     print(f'Wrote {index_fn}')
 

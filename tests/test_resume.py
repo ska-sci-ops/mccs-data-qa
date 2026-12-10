@@ -1,5 +1,6 @@
-"""test_resume: a calibration killed part-way resumes from the channels it solved (run_stefcal.py), and the UI
-saves the jobs it interrupts and queues them again (ui/jobs.py, ui/calsets.py)."""
+"""test_resume: a calibration killed part-way resumes from the channels it solved (run_stefcal.py); the UI saves
+its jobs, on every change, and queues them again (ui/jobs.py, ui/calsets.py); and a run another UI on the root
+started keeps this UI out of its folder."""
 
 import json
 from pathlib import Path
@@ -138,8 +139,84 @@ def test_shutdown_saves_queued_jobs_for_startup(queues, tmp_path, monkeypatch):
     jobs.stop_all()
     assert jobs.interrupted_path().exists()
 
+    # Started again: empty queues
     monkeypatch.setattr(jobs, 'INTERRUPTED', [])
+    monkeypatch.setattr(jobs, '_stopping', False)
+    calsets.REPORTS.jobs.clear()
     jobs.load_interrupted()
     assert jobs.INTERRUPTED == [{'queue': 'reports', 'job': jobs.job_spec(job), 'running': False}]
     jobs.clear_interrupted()
     assert not jobs.INTERRUPTED and not jobs.interrupted_path().exists()
+
+
+def test_queue_saved_on_every_change(queues, tmp_path, monkeypatch):
+    """Not only at shutdown: a UI that crashes still offers its queued jobs when it starts again."""
+    calsets, jobs = queues
+    monkeypatch.setattr(jobs, '_saved', [None])
+    monkeypatch.setattr(calsets.REPORTS, 'max_jobs', 0)  # Queued, not started
+    job = calsets.report_job(tmp_path, 'quicklook', [], tmp_path / 'reports' / 'quicklook')
+    job.by = 'DP'
+    calsets.REPORTS.add(job)
+    saved = json.loads(jobs.interrupted_path().read_text())
+    assert saved == [{'queue': 'reports', 'job': jobs.job_spec(job), 'running': False}]
+    assert saved[0]['job']['by'] == 'DP'
+    calsets.REPORTS.remove(job)
+    assert not jobs.interrupted_path().exists()
+
+
+def test_old_interrupted_file_moves_to_this_ui(queues, tmp_path):
+    calsets, jobs = queues
+    entry = {'queue': 'reports', 'job': {'dir': 'x'}, 'running': True}
+    (tmp_path / jobs.INTERRUPTED_NAME).write_text(json.dumps([entry]))
+    jobs.load_interrupted()
+    assert jobs.INTERRUPTED == [entry]
+    assert jobs.interrupted_path().exists() and not (tmp_path / jobs.INTERRUPTED_NAME).exists()
+
+
+def _run_json(d: Path, **meta):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / 'run.json').write_text(json.dumps({'script': 'quicklook_aa1', 'argv': [], 'started': 1.0, 'returncode': None} | meta))
+
+
+def test_run_elsewhere(queues, tmp_path):
+    """A run whose run.json has no return code is going elsewhere while its process lives (this machine) or its
+    run.json is fresh (another machine); else it was interrupted."""
+    import os
+    import subprocess
+
+    import psutil
+
+    calsets, jobs = queues
+    d = tmp_path / 'run'
+    me = psutil.Process()
+    _run_json(d, host=jobs.HOST, pid=me.pid, pid_started=me.create_time())
+    assert jobs.Run.load(d).status == jobs.RUNNING_ELSEWHERE
+
+    gone = subprocess.Popen(['true'])
+    gone.wait()
+    _run_json(d, host=jobs.HOST, pid=gone.pid, pid_started=me.create_time())
+    assert jobs.Run.load(d).status == 'interrupted'
+    _run_json(d, host=jobs.HOST, pid=me.pid, pid_started=me.create_time() - 100)  # A reused PID
+    assert jobs.Run.load(d).status == 'interrupted'
+
+    _run_json(d, host='other-machine', pid=1, pid_started=1.0)
+    assert jobs.Run.load(d).status == jobs.RUNNING_ELSEWHERE
+    old = d.stat().st_mtime - jobs.STALE - 1
+    os.utime(d / 'run.json', (old, old))
+    assert jobs.Run.load(d).status == 'interrupted'
+    _run_json(d)  # From before run.json named its process
+    assert jobs.Run.load(d).status == 'interrupted'
+
+
+def test_run_elsewhere_blocks_its_folder(queues, tmp_path):
+    import psutil
+
+    calsets, jobs = queues
+    (tmp_path / calsets.SET_YAML).write_text('{}')
+    job = calsets.report_job(tmp_path, 'quicklook', [])
+    assert calsets.run_now_blocked(job) == ''
+    me = psutil.Process()
+    _run_json(job.dir, host=jobs.HOST, pid=me.pid, pid_started=me.create_time())
+    assert 'Another UI' in calsets.run_now_blocked(job)
+    assert 'Another UI' in calsets.set_in_use(tmp_path)
+    assert calsets.batch_state(tmp_path, 'quicklook', {}, [])[0] == 'Already queued or running.'

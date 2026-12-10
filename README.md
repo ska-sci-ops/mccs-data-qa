@@ -76,7 +76,13 @@ sets. Folders converted under the old sequential IDs (`set12_...`) are renamed o
 (drop `--dry-run` to apply), then rerun `mccs-analyse`.
 
 QA marks record the reviewer's initials, set from the
-header chip and kept per browser.
+header chip and kept per browser. Jobs record them too, shown in the Queue menu and Job history. Report and Convert
+options are kept per browser.
+
+Several people can each run their own UI on the same `--root`. A report or conversion another UI is running shows
+as *running elsewhere*: no other UI starts a job in its folders, deletes its set or its calibration run, until it
+ends. Each UI saves its running and queued jobs in `<root>/.ui-queues/` as they change, so after a crash or restart
+it offers to resume them.
 
 On the MCCS JupyterHub, start the UI from a hub terminal and open it through jupyter-server-proxy,
 at `https://k8s.mccs.low.internal.skao.int/jupyterhub/user/<name>/proxy/8080/` (`mccs-report-ui` prints the path). If `pip show jupyter-server-proxy` finds nothing, `pip install --user
@@ -95,6 +101,22 @@ power and correlation across integrations, and, with a calibration run, looks fo
 fits. The report lists every failure with its likely cause, shows a pass, warn or fail matrix of all
 antennas, and writes the failures to `issues.csv`. `--freq-mhz` sets the frequency used for the holography,
 UV distance and time checks.
+
+For trends, Diagnose also writes `antennas.parquet`, with one row per station, antenna and pol: every
+measured value, whether it failed or not, and each check's grade (0 pass, 1 warn, 2 fail, empty when not run
+or flagged). `checks.parquet` says which checks ran on each station, and why not. From the UI, copies go to
+`db/diagnose/{antennas,checks}/<set>.parquet`, out of reach of Delete reports; a re-run of a set replaces its
+file. To read every set:
+
+```python
+import pandas as pd
+from pathlib import Path
+
+df = pd.concat(map(pd.read_parquet, Path('db/diagnose/antennas').glob('*.parquet')), ignore_index=True)
+# Every antenna of one station over time, and the failures of a check per set
+df.query("station == 's8-1' and pol == 'X'").pivot_table('bp_level_dex', 'obs_utc_start', 'antenna').plot(legend=False)
+df[df.grade_uvdist == 2].groupby('set').size()
+```
 
 The Calibration task can also run the MCCS station calibration solver with the SFT's GSM, SUN and
 SUN_FAST settings (`--cal-model mccs-gsm`, `mccs-sun`, `mccs-sunfast`; `--leakage solve` is the

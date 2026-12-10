@@ -12,18 +12,20 @@ below; the template lays out the page:
 Make one instance per page load: `@ui.page('/') def index(): MyPage().build()`.
 """
 
+import asyncio
 import itertools
 import re
 import shlex
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 from nicegui import run, ui
 
 from mccs_data_qa.reports.ui.argparse_form import PARSERS, Field, default_values, missing_required
-from mccs_data_qa.reports.ui.disk import WARM_EVERY, warm
-from mccs_data_qa.reports.ui.jobs import Job, JobQueue, Run, ago, cancel_run, gib, module_of
+from mccs_data_qa.reports.ui.disk import WARM_EVERY, refresh_sets, warm
+from mccs_data_qa.reports.ui.jobs import RUNNING_ELSEWHERE, Job, JobQueue, Run, ago, cancel_run, gib, module_of
 from mccs_data_qa.reports.ui.ui_kit import (
     GRID_OPTIONS,
     STATUS_COLOR,
@@ -34,6 +36,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     matches,
     options_form,
     queue_menu,
+    reviewer,
     reviewer_chip,
     search_input,
     set_text,
@@ -429,6 +432,13 @@ class ReportPage:
         # The folder list's icon is shown for any run of the task, not just the one its default options name
         self.show(self.run_for(self.shown_dir(item, task, self.run_dir(item, task, None))), self.t_report)
 
+    async def refresh_folder(self):
+        """Read the listed folder's items again (in a thread), then list it again, with any new items."""
+        items = list(self.folder_items)
+        await run.io_bound(refresh_sets, items)
+        self.folder.refresh()
+        ui.notify(f'Read {len(items)} {self.items_noun} again')
+
     async def show_table(self):
         """Open the folder's item table, its rows read fresh (slow for many items, so in a thread)."""
         d = self.state['dir']
@@ -457,6 +467,9 @@ class ReportPage:
             ui.button(icon='arrow_upward', on_click=lambda: self.browse(d.parent)).props('flat dense').tooltip('Up')
             ui.input('Folder', value=str(d)).classes('grow').on(
                 'keydown.enter', lambda e: self.browse(Path(e.sender.value).expanduser())
+            )
+            ui.button(icon='refresh', on_click=self.refresh_folder).props('flat dense').tooltip(
+                f'Read the {self.items_noun} in this folder again, for changes this page has not picked up'
             )
             if self.table_columns():
                 ui.button(icon='table_view', on_click=self.show_table).props('flat dense').tooltip(
@@ -681,7 +694,7 @@ class ReportPage:
             self.runs[d] = Run.load(d, with_log=False)
         r = self.queue.runs.get(d) or self.runs[d]
         pos = self.queue.position(d)
-        busy = bool(pos) or (r is not None and r.live)
+        busy = bool(pos) or (r is not None and (r.live or r.status == RUNNING_ELSEWHERE))
         if pos:
             return r, f'queued #{pos}', STATUS_COLOR['queued'], busy
         if r is not None:
@@ -780,7 +793,9 @@ class ReportPage:
             return
         if (button is None or button.ask) and self.has_report(d) and not await self.confirm_rerun(s, task, d):
             return
-        r = self.queue.add(self.make_job(s, task, argv, d, picked))
+        job = self.make_job(s, task, argv, d, picked)
+        job.by = reviewer()
+        r = self.queue.add(job)
         if r:
             self.show(r)
         else:
@@ -806,6 +821,7 @@ class ReportPage:
             return
         items = sorted((p for p in s.parent.iterdir() if self.is_item(p)), key=self.sort_key)
         boxes = {}
+        filling = None  # The task reading the items for the runs picked
         with ui.dialog() as dialog, ui.card().classes('w-[40rem] max-w-full'):
             ui.label(f'Batch {task.title}').classes('text-h6')
             d = self.run_dir(s, task, values)
@@ -814,7 +830,7 @@ class ReportPage:
             ui.label(f'Options on every {self.items_noun.removesuffix("s")}: {shlex.join(argv) or "defaults"}').classes('text-xs font-mono break-all')
             if len(modes) > 1:
                 ui.radio({k: label for k, (label, _) in modes.items()}, value=default,
-                                on_change=lambda e: fill(modes[e.value][1])).props('dense').classes('text-xs')
+                                on_change=lambda e: start_fill(modes[e.value][1])).props('dense').classes('text-xs')
             elif names:
                 ui.label(modes[default][0]).classes('text-xs font-mono')
             with ui.row().classes('w-full items-center gap-1'):
@@ -823,20 +839,47 @@ class ReportPage:
                 ui.button('None', on_click=lambda: tick_all(False)).props('flat dense no-caps')
             # Tall list with tight rows, so many items fit on screen at once
             with ui.scroll_area().classes('w-full h-[65vh] border rounded'):
-                rows = ui.column().classes('w-full gap-0')
+                # Shown at once: the dialog opens before the items' files are read
+                with ui.row().classes('items-center gap-2 q-pa-md') as loading:
+                    ui.spinner(size='sm')
+                    ui.label(f'Reading {len(items)} {self.items_noun}...').classes('text-grey-7')
+                listing = ui.column().classes('w-full gap-0')
             with ui.row().classes('w-full justify-end'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat no-caps')
-                go = ui.button(icon='playlist_add', on_click=lambda: dialog.submit(True)).props('unelevated no-caps')
+                go = ui.button('Queue', icon='playlist_add', on_click=lambda: dialog.submit(True)).props('unelevated no-caps')
+                go.set_enabled(False)
+
+        def tick_all(on: bool):
+            for b in boxes.values():
+                b.value = on
+
+        def count():
+            n = sum(b.value for b in boxes.values())
+            go.set_text(f'Queue {n} run{"s" * (n != 1)}')
+            go.set_enabled(n > 0)
+
+        def read_all(run_names: list[str]) -> list:
+            # Latency of the disk, not the CPU, so the items are read side by side
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                return list(pool.map(lambda p: self.batch_state(p, task, values, run_names), items))
 
         async def fill(new_names: list[str]):
             """List the items with what a batch reading these runs would do on each."""
             nonlocal names
             names = new_names
-            # Reads each item's files
-            states = await run.io_bound(lambda: [self.batch_state(p, task, values, names) for p in items])
             boxes.clear()
-            rows.clear()
-            with rows:
+            listing.clear()
+            loading.set_visibility(True)
+            go.set_enabled(False)
+            try:
+                states = await run.io_bound(read_all, new_names)
+            except Exception as err:
+                with listing:  # A task has no slot of its own
+                    ui.notify(f'Cannot read the {self.items_noun}: {err!r}', type='negative')
+                dialog.submit(False)
+                return
+            loading.set_visibility(False)
+            with listing:
                 for p, (reason, overwrites, redo) in zip(items, states, strict=True):
                     with ui.row().classes('w-full items-center no-wrap gap-2'):
                         # Ticked if never run, or its report needs redoing; a finished report is kept unless ticked
@@ -850,17 +893,16 @@ class ReportPage:
                         ui.label(note).classes(f'text-xs {tone}')
             count()
 
-        def tick_all(on: bool):
-            for b in boxes.values():
-                b.value = on
+        def start_fill(new_names: list[str]):
+            """Read the items for these runs, dropping a read still under way for other runs."""
+            nonlocal filling
+            if filling is not None:
+                filling.cancel()
+            filling = asyncio.create_task(fill(new_names))
 
-        def count():
-            n = sum(b.value for b in boxes.values())
-            go.set_text(f'Queue {n} run{"s" * (n != 1)}')
-            go.set_enabled(n > 0)
-
-        await fill(names)
+        start_fill(names)
         ok = await dialog
+        filling.cancel()  # Cancelled while still reading: the result is dropped
         dialog.delete()
         if not ok:
             return
@@ -873,7 +915,9 @@ class ReportPage:
             if err := self.form_error(p, task, argv, dirs):
                 errors.append(f'{p.name}: {err}')
                 continue
-            self.queue.add(self.make_job(p, task, argv, self.run_dir(p, task, values), dirs))
+            job = self.make_job(p, task, argv, self.run_dir(p, task, values), dirs)
+            job.by = reviewer()
+            self.queue.add(job)
             n += 1
         ui.notify(f'Queued {n} {task.title} run{"s" * (n != 1)}')
         if errors:

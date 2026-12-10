@@ -14,7 +14,7 @@ from dataclasses import dataclass
 # number: int/float; list: nargs '+'/'*' without choices, as space-separated text;
 # optional: an option with nargs '?' and a const (e.g. --lossy [STEP]), as a switch and a value; text: anything else
 PARSERS: dict[str, argparse.ArgumentParser] = {}  # By module
-FORM_VALUES: dict[str, dict] = {}  # Form values by module, shared by every page so options persist
+FORM_VALUES: dict[tuple[str, str], dict] = {}  # Form values by (key, module): a browser's options persist across its pages
 
 
 @dataclass
@@ -222,7 +222,8 @@ def load_parser(module: str) -> argparse.ArgumentParser:
     return PARSERS[module]
 
 
-def form_state(module: str, hide=()) -> tuple[list[Field], dict]:
-    """Form fields of a loaded script, without the dests in hide, and their values (kept in FORM_VALUES)."""
+def form_state(module: str, hide=(), key: str = '') -> tuple[list[Field], dict]:
+    """Form fields of a loaded script, without the dests in hide, and their values, kept in FORM_VALUES per key
+    (e.g. a browser's id, so each user has their own options)."""
     fields = [f for f in form_fields(PARSERS[module]) if f.dest not in hide]
-    return fields, FORM_VALUES.setdefault(module, default_values(fields))
+    return fields, FORM_VALUES.setdefault((key, module), default_values(fields))
