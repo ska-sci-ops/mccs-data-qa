@@ -87,6 +87,7 @@ from mccs_data_qa.reports.ui.calsets import (
     station_marks,
     tool_label,
 )
+from mccs_data_qa.reports.ui import disk
 from mccs_data_qa.reports.ui.disk import read_json
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.jobs import QUEUES, Job, Run, ago, module_of, stop_all
@@ -752,7 +753,15 @@ def folder_columns() -> list[dict]:
     ]
 
 
+async def watch_changes():
+    """Read again the sets other UIs on the root changed, and a few of the oldest reads (see disk.py)."""
+    changed = await run.io_bound(disk.tail_changes)
+    await run.io_bound(lambda: (disk.refresh_sets(changed), disk.sweep()))
+
+
 app.on_startup(preload_parsers)
+app.on_startup(lambda: disk.start_changes(STATE['root']))
+app.timer(disk.WARM_EVERY, watch_changes)
 app.on_startup(lambda: load_max_jobs(QUEUES))
 app.on_startup(jobs.load_interrupted)
 app.on_shutdown(stop_all)

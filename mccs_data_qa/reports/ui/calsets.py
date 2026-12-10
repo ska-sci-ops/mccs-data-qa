@@ -36,7 +36,7 @@ from mccs_data_qa.reports.ui.argparse_form import (
     form_state,
     hidden_dests,
 )
-from mccs_data_qa.reports.ui.disk import disk_cache, disk_changed, read_json, read_yaml, write_json
+from mccs_data_qa.reports.ui.disk import disk_cache, disk_changed, read_json, read_yaml, refresh_sets, set_cache, set_of_file, write_json
 from mccs_data_qa.reports.ui.jobs import Job, JobQueue, Run, ago, module_of
 
 # The report scripts are imported here to rebuild comparison pages, which only save plots
@@ -398,7 +398,7 @@ def run_label(d: Path) -> str:
     return f'{set_of(d).name} / {run_name(d)}'
 
 
-@disk_cache
+@set_cache
 def has_report(d: Path) -> bool:
     """Whether the run folder holds its report page."""
     return (d / 'index.html').exists()
@@ -418,7 +418,7 @@ def report_ran(setdir: Path, name: str) -> bool:
     return has_report(run_dir(setdir, name))
 
 
-@disk_cache
+@set_cache
 def report_mtime(d: Path) -> float | None:
     """Modification time of the run folder's report page, or None if there is none."""
     with contextlib.suppress(OSError):
@@ -426,13 +426,13 @@ def report_mtime(d: Path) -> float | None:
     return None
 
 
-@disk_cache
+@set_cache
 def has_cal_files(d: Path, pattern: str = '*.cal') -> bool:
     """Whether the run folder holds cal files."""
     return any(d.glob(pattern))
 
 
-@disk_cache
+@set_cache
 def cal_runs(setdir: Path) -> list[Path]:
     """Calibration run folders of a set that hold cal files, newest first. Don't change the list: it is cached."""
     runs = [d for d in report_dir(setdir, 'calibration').glob('*/') if has_cal_files(d)]
@@ -455,7 +455,7 @@ def started_at(d: Path) -> float:
     return meta['started'] if 'started' in meta else (d / 'index.html').stat().st_mtime
 
 
-@disk_cache
+@set_cache
 def run_qa(d: Path) -> str:
     """QA mark of the run in a folder: its worst station mark, 'stale' if for an earlier run, or 'unreviewed'."""
     qa = read_json(d / 'qa.json')
@@ -472,7 +472,7 @@ def qa_choices(d: Path) -> tuple:
     return CAL_QA if d.parent == report_dir(s, 'calibration') else ()
 
 
-@disk_cache
+@set_cache
 def qa_label(d: Path, qa: str) -> str:
     """Chip text of a run's QA mark, with the failed stations of a degraded calibration run, e.g. (2/14)."""
     text = f'QA {qa.replace("_", " ")}'
@@ -616,7 +616,7 @@ def save_set_tags(name: str, tags: list[str]):
     _read_tags.cache_clear()
 
 
-@disk_cache
+@set_cache
 def n_integrations(setdir: Path) -> int | None:
     """Integrations per channel in the set's first UVX file, or None if it can't be read."""
     try:
@@ -672,7 +672,7 @@ def cal_warning(setdir: Path, values: dict) -> str:
     return ''
 
 
-@disk_cache
+@set_cache
 def read_set(setdir: Path) -> dict:
     """The set's calibration_set.yaml. Don't change it: it is cached."""
     return read_yaml(setdir / SET_YAML)
@@ -691,7 +691,7 @@ def failed_cal(d: Path) -> bool:
     return d not in cal_runs_coming(set_of(d)) and run_qa(d) == 'fail'
 
 
-@disk_cache
+@set_cache
 def unfinished(d: Path) -> str:
     """Status of the last run in a folder if it didn't finish ('interrupted', 'failed (-9)', 'cancelled'), else ''.
 
@@ -743,10 +743,10 @@ def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> 
         or (f'Calibration run {", ".join(cut)} did not finish.' if cut else '')
         or ('Already queued or running.' if busy else '')
     )
-    return reason, (d / 'index.html').exists(), '' if busy else unfinished(d)
+    return reason, has_report(d), '' if busy else unfinished(d)
 
 
-@disk_cache
+@set_cache
 def delay_fit_runs(setdir: Path) -> list[Path]:
     """Delay fit run folders of a set that hold delay cal files. Don't change the list: it is cached."""
     return sorted(d for d in report_dir(setdir, 'delay_fit').glob('*/') if has_cal_files(d, '*_delay.cal'))
@@ -769,12 +769,13 @@ def delete_cal_run(d: Path):
 
     s = set_of(d)
     shutil.rmtree(d)
-    disk_changed()
+    disk_changed(s)
     write_summary(report_dir(s, 'calibration'))
     fits = report_dir(s, 'delay_fit') / d.name
     if fits.is_dir():
         shutil.rmtree(fits)
         delay_fit_summary(report_dir(s, 'delay_fit'))
+    disk_changed(s)  # Again: reads made while the comparison pages were rewritten are stale
 
 
 def set_in_use(s: Path) -> str:
@@ -829,7 +830,7 @@ def delete_reports(s: Path) -> list[Path]:
     for p in paths:
         # Never follow a symlink out of the set: unlink the link itself
         shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
-    disk_changed()
+    disk_changed(s)
     return paths
 
 
@@ -842,7 +843,7 @@ def delete_set(s: Path):
     if why := deletable(s):
         raise PermissionError(why)
     shutil.rmtree(s)
-    disk_changed()
+    disk_changed(s)
 
 
 def import_cal_run(src: Path, dest: Path):
@@ -853,8 +854,9 @@ def import_cal_run(src: Path, dest: Path):
     from mccs_data_qa.reports.run_stefcal import write_summary
 
     shutil.copytree(src, dest)
-    disk_changed()
+    disk_changed(set_of(dest))
     write_summary(dest.parent)
+    disk_changed(set_of(dest))  # Again: reads made while the comparison page was rewritten are stale
 
 
 def importable_sets(setdir: Path) -> dict[str, list[str]]:
@@ -881,10 +883,14 @@ def cal_coming(setdir: Path) -> bool:
 def warm_index(s: Path | None, dirs: list[Path], caldirs: list[Path], folders: list[Path], shown: Path | None):
     """What the report page's tick() reads from disk, read in a worker thread (see warm()).
 
+    The selected set and the shown run's set are read again, as other processes may be writing to them; the
+    other folders' reads are only made if missing (their sets are read again when they change, see disk.py).
+
     Args:
         s: Selected set. dirs: its cards' run folders. caldirs: calibration runs picked on the cards.
         folders: Folders in the folder list. shown: Run folder shown in the Log and Report tabs.
     """
+    refresh_sets(list(dict.fromkeys([s, set_of_file(shown) if shown else None])))
     for p in folders:
         folder_item(p)
     if shown:
@@ -904,7 +910,9 @@ def warm_index(s: Path | None, dirs: list[Path], caldirs: list[Path], folders: l
 
 
 def warm_sets(root: Path, folders: list[Path]):
-    """What the Calibration browser's refresh_rows() reads from disk, read in a worker thread (see warm())."""
+    """What the Calibration browser's refresh_rows() reads from disk, read in a worker thread (see warm()).
+
+    Only reads that are missing touch the disk: a set's reads are kept until it changes (see disk.py)."""
     names = folder_names(root)
     for d in folders:
         if d.name in names:
@@ -983,7 +991,7 @@ def set_row_state(row: dict, existing: set[str]) -> dict:
     return st
 
 
-@disk_cache
+@set_cache
 def set_disk_state(d: Path) -> dict:
     """The parts of a set folder's grid row read from disk: its convert run's return code, whether it is
     converted, and if so its set QA mark (+ tooltip) and reports. Don't change it: it is cached."""
@@ -1005,7 +1013,7 @@ def folder_names(d: Path) -> frozenset[str]:
     return frozenset(p.name for p in d.iterdir()) if d.is_dir() else frozenset()
 
 
-@disk_cache
+@set_cache
 def folder_item(p: Path) -> tuple[str, tuple[str, ...]] | None:
     """(set QA mark, reports run) of a folder in the folder list, or None if it isn't a set."""
     if not (p / SET_YAML).exists():

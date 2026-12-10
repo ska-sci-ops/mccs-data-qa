@@ -24,7 +24,7 @@ from pathlib import Path
 from nicegui import run, ui
 
 from mccs_data_qa.reports.ui.argparse_form import PARSERS, Field, default_values, missing_required
-from mccs_data_qa.reports.ui.disk import WARM_EVERY, warm
+from mccs_data_qa.reports.ui.disk import WARM_EVERY, refresh_sets, warm
 from mccs_data_qa.reports.ui.jobs import Job, JobQueue, Run, ago, cancel_run, gib, module_of
 from mccs_data_qa.reports.ui.ui_kit import (
     GRID_OPTIONS,
@@ -423,6 +423,13 @@ class ReportPage:
         self.browse(item)
         self.show(self.run_for(self.run_dir(item, task, None)), self.t_report)
 
+    async def refresh_folder(self):
+        """Read the listed folder's items again (in a thread), then list it again, with any new items."""
+        items = list(self.folder_items)
+        await run.io_bound(refresh_sets, items)
+        self.folder.refresh()
+        ui.notify(f'Read {len(items)} {self.items_noun} again')
+
     async def show_table(self):
         """Open the folder's item table, its rows read fresh (slow for many items, so in a thread)."""
         d = self.state['dir']
@@ -451,6 +458,9 @@ class ReportPage:
             ui.button(icon='arrow_upward', on_click=lambda: self.browse(d.parent)).props('flat dense').tooltip('Up')
             ui.input('Folder', value=str(d)).classes('grow').on(
                 'keydown.enter', lambda e: self.browse(Path(e.sender.value).expanduser())
+            )
+            ui.button(icon='refresh', on_click=self.refresh_folder).props('flat dense').tooltip(
+                f'Read the {self.items_noun} in this folder again, for changes this page has not picked up'
             )
             if self.table_columns():
                 ui.button(icon='table_view', on_click=self.show_table).props('flat dense').tooltip(
