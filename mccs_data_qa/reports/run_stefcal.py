@@ -25,7 +25,6 @@ import pylab as plt
 from loguru import logger
 from mccs_data_qa.reports.mccs_cal import MCCS_CAL, eep_missing
 from mccs_data_qa.reports.report import (
-    AA1_GRID,
     DEFAULT_SIGMA_THR,
     SUN_ONLY_MODELS,
     args_table,
@@ -588,7 +587,7 @@ def main():
     args = parser.parse_args()
     check_cal_args(parser, args)
     flag_freqs = parse_flag_freqs(parser, args.flag_freqs)
-    files = find_station_files(parser, args, AA1_GRID)
+    files = find_station_files(parser, args)
     index_fn = run_stefcal(
         files,
         outdir=args.outdir,

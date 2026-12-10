@@ -4,6 +4,7 @@ import argparse
 import glob
 import html
 import inspect
+import math
 import os
 import re
 import traceback
@@ -223,12 +224,14 @@ def station_key(name: str) -> list:
 def station_grid(names) -> tuple[dict, int, int]:
     """Subplot (rows, cols, index) per station, plus the grid's rows and cols.
 
-    5+ stations use the fixed AA1 3x6 layout; fewer use a compact 1x2 (1-2 stations) or 2x2 grid in station order.
+    5+ AA1 stations use the fixed AA1 3x6 layout. Fewer stations, or any station outside AA1 (e.g. s13-3), use a
+    compact grid in station order: 1x2 (1-2 stations), 2x2, or near-square beyond that.
     """
     names = sorted(names, key=station_key)
-    if len(names) >= 5:
+    if len(names) >= 5 and all(n in AA1_GRID for n in names):
         return {n: AA1_GRID[n] for n in names}, AA1_GRID_ROWS, AA1_GRID_COLS
-    rows, cols = (1, 2) if len(names) <= 2 else (2, 2)
+    cols = 2 if len(names) <= 4 else math.ceil(math.sqrt(len(names)))
+    rows = 1 if len(names) <= 2 else math.ceil(len(names) / cols)
     return {n: (rows, cols, i) for i, n in enumerate(names, 1)}, rows, cols
 
 
@@ -238,7 +241,7 @@ def parse_stations(s: str) -> set[str] | None:
     return None if not names or names == {'all'} else names
 
 
-def drop_repeated_stations(files: list[str], stations=None, select=None) -> list[str]:
+def drop_repeated_stations(files: list[str], select=None) -> list[str]:
     """Keep one file per station, in station order (s8-1, ..., s10-6), warning about repeats.
 
     A repeated station keeps the file whose start time is closest to the mean start time of the
@@ -246,11 +249,10 @@ def drop_repeated_stations(files: list[str], stations=None, select=None) -> list
 
     Args:
         files (list): UVX files.
-        stations (Iterable): Allowed station names, e.g. `AA1_GRID`. None allows any.
         select (set): Stations to keep, see `parse_stations()`. None keeps all.
 
     Raises:
-        ValueError: If a station appears in more than two files, or is not in `stations`, or a selected
+        ValueError: If a station appears in more than two files, or a selected
             station is in no file.
     """
     by_name = {}
@@ -261,8 +263,6 @@ def drop_repeated_stations(files: list[str], stations=None, select=None) -> list
         if missing := sorted(select - set(by_name), key=station_key):
             raise ValueError(f'Stations not in the files: {missing}; found {sorted(by_name, key=station_key)}')
         by_name = {n: v for n, v in by_name.items() if n in select}
-    if stations is not None and (unknown := sorted(set(by_name) - set(stations), key=station_key)):
-        raise ValueError(f'Stations not in the AA1 layout: {unknown}')
     too_many = {n: [os.path.basename(fn) for fn, _ in v] for n, v in by_name.items() if len(v) > 2}
     if too_many:
         raise ValueError(f'Stations with more than two files, narrow --eb to select one scan: {too_many}')
@@ -279,13 +279,12 @@ def drop_repeated_stations(files: list[str], stations=None, select=None) -> list
     return keep
 
 
-def find_station_files(parser: argparse.ArgumentParser, args: argparse.Namespace, stations=None) -> list[str]:
+def find_station_files(parser: argparse.ArgumentParser, args: argparse.Namespace) -> list[str]:
     """UVX files matching --datadir and --eb, one per station, or exit with a parser error.
 
     Args:
         parser (argparse.ArgumentParser): Parser to report errors with.
         args (argparse.Namespace): Parsed arguments with `datadir` and `eb`.
-        stations (Iterable): Allowed station names, see `drop_repeated_stations()`.
 
     Returns:
         files (list): One file per station, in station order.
@@ -294,7 +293,7 @@ def find_station_files(parser: argparse.ArgumentParser, args: argparse.Namespace
     if not files:
         parser.error(f'No files match {os.path.join(args.datadir, args.eb)}.uvx')
     try:
-        return drop_repeated_stations(files, stations, parse_stations(args.stations))
+        return drop_repeated_stations(files, parse_stations(args.stations))
     except ValueError as err:
         parser.error(str(err))
 

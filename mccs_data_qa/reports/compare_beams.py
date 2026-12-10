@@ -29,7 +29,6 @@ from pathlib import Path
 import numpy as np
 import pylab as plt
 from mccs_data_qa.reports.report import (
-    AA1_GRID,
     BEAMS,
     DEFAULT_SIGMA_THR,
     add_suncal_args,
@@ -510,7 +509,7 @@ def main():
     """CLI entry point."""
     parser = build_parser()
     args = parser.parse_args()
-    files = find_station_files(parser, args, AA1_GRID)
+    files = find_station_files(parser, args)
     reports = os.path.join(args.datadir, 'reports')
     index_fn = compare_beams(
         files,

@@ -19,7 +19,6 @@ import numpy as np
 import pylab as plt
 from loguru import logger
 from mccs_data_qa.reports.report import (
-    AA1_GRID,
     DEFAULT_SIGMA_THR,
     args_table,
     bad_channel_times,
@@ -477,7 +476,7 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
     check_cal_args(parser, args)
-    files = find_station_files(parser, args, AA1_GRID)
+    files = find_station_files(parser, args)
     index_fn = quicklook_aa1(
         files,
         outdir=args.outdir,

@@ -28,7 +28,6 @@ from mccs_data_qa.reports.delay_fit_report import (
 )
 from loguru import logger
 from mccs_data_qa.reports.report import (
-    AA1_GRID,
     BEAMS,
     calibrate_sweep,
     channel_at,
@@ -300,7 +299,7 @@ def main():
     p = build_parser()
     args = p.parse_args()
     flag_freqs = parse_flag_freqs(p, args.flag_freqs)
-    files = find_station_files(p, args, AA1_GRID)
+    files = find_station_files(p, args)
 
     index_fn = holo_suncal(
         files,

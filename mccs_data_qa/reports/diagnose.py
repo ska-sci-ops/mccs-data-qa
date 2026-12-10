@@ -40,7 +40,6 @@ from loguru import logger
 from mccs_data_qa.reports.delay_fit_report import _plot_delays, add_fit_args, check_channels, parse_ref_ant, pin_phase0
 from mccs_data_qa.reports.holo_suncal import DEFAULT_FREQ_MHZ, MIN_SUN_ALT, aperture_phase_range
 from mccs_data_qa.reports.report import (
-    AA1_GRID,
     args_table,
     bad_channel_times,
     channel_at,
@@ -919,7 +918,7 @@ def main():
     p = build_parser()
     args = p.parse_args()
     flag_freqs = parse_flag_freqs(p, args.flag_freqs)
-    files = find_station_files(p, args, AA1_GRID)
+    files = find_station_files(p, args)
     index_fn = diagnose(
         files,
         outdir=args.outdir,
