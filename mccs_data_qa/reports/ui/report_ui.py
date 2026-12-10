@@ -15,7 +15,9 @@ The report page is a report_page.ReportPage, built from ui_kit's components; the
 report_ui.css, and the sets grids' cell renderers in report_ui.js.
 
 Usage:
-    mccs-report-ui [--root DIR] [--db db] [--daq-dir DIR] [--port 8080] # then open http://127.0.0.1:8080
+    mccs-report-ui [--root DIR] [--db db] [--daq-dir DIR] [--tasks FILE] [--port 8080] # then open http://127.0.0.1:8080
+
+--tasks adds custom report tasks, each a card on every set, from a YAML file (custom_tasks.py, docs/custom_tasks.md).
 
 In JupyterHub (needs jupyter-server-proxy), open <hub>/user/<name>/proxy/8080/ instead.
 """
@@ -30,7 +32,7 @@ from fastapi.responses import FileResponse
 from loguru import logger
 from nicegui import app, run, ui
 
-from mccs_data_qa.reports.ui import calsets
+from mccs_data_qa.reports.ui import calsets, custom_tasks
 from mccs_data_qa.reports.ui.argparse_form import (
     load_parser,
 )
@@ -807,7 +809,16 @@ def main():
         '--db', type=Path, default=Path('db'), help='Database folder: latest.csv and calibration_sets.xlsx'
     )
     cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder of the eb-* DAQ folders')
+    cli.add_argument(
+        '--tasks',
+        type=Path,
+        action='append',
+        metavar='FILE',
+        help=f'YAML file of custom report tasks (repeatable; default ${custom_tasks.ENV}); see docs/custom_tasks.md',
+    )
     opts = cli.parse_known_args()[0]
+    # Before ui.run(): the pages and preload_parsers() read SCRIPTS
+    custom_tasks.load_and_register(custom_tasks.tasks_files(opts.tasks))
     STATE['root'] = opts.root.expanduser().resolve()
     STATE['db'], STATE['daq_dir'] = opts.db.expanduser().resolve(), opts.daq_dir.expanduser()
     jobs.HISTORY = STATE['root'] / jobs.HISTORY_NAME

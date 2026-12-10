@@ -75,6 +75,11 @@ A Set ID is the set's UTC date and LST, `yyyymmdd` then LST in 0.1 hr (2026-09-1
 sets. Folders converted under the old sequential IDs (`set12_...`) are renamed once with `python -m mccs_data_qa.migrate_set_ids --sweeps-dir sweeps --dry-run`
 (drop `--dry-run` to apply), then rerun `mccs-analyse`.
 
+Add your own report scripts as cards on every set with a YAML tasks file: `mccs-report-ui --root sweeps --tasks
+ui-tasks.yaml`. Each task gets an Options form built from its argparse parser, Run, Batch, the queue, Log and Report
+tabs, like the built-in reports. See [docs/custom_tasks.md](docs/custom_tasks.md) for the file format and what the
+script must do.
+
 QA marks record the reviewer's initials, set from the
 header chip and kept per browser. Jobs record them too, shown in the Queue menu and Job history. Report and Convert
 options are kept per browser.

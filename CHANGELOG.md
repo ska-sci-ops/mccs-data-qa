@@ -7,6 +7,10 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
+- Custom report tasks: `mccs-report-ui --tasks FILE` (or `$MCCS_REPORT_UI_TASKS`) adds report scripts from a YAML
+  tasks file as cards on every set, with forms, Run, Batch, queue, logs and reports like the built-in reports. Scripts
+  can be `.py` files or modules. See `docs/custom_tasks.md`.
+- A card whose script fails to import says why (*Cannot load its options: …*) instead of *Loading options…*.
 - Header navigation, the same on every page of the report UI: Reports, Calibration browser, Queue, Job history and
   Observation log, in that order, with the page shown underlined and marked `aria-current="page"`.
 - The header stays in place while you switch between pages, and the rest of the page cross-fades (a cross-document

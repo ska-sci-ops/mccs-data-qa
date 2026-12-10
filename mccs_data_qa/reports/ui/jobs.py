@@ -73,9 +73,20 @@ def gib(n: int) -> str:
     return f'{n / 2**30:.1f} GiB'
 
 
+def is_path(script: str) -> bool:
+    """Whether a script is a .py file (a custom task's), run as `python FILE`, not `python -m MODULE`."""
+    return script.endswith('.py')
+
+
 def module_of(script: str) -> str:
-    """Module run with `python -m`: a report script's bare name, or a dotted module."""
+    """Module run with `python -m`: a report script's bare name, or a dotted module. A .py path is returned as it
+    is, and keys PARSERS like a module."""
     return script if '.' in script else f'{PACKAGE}.{script}'
+
+
+def script_argv(script: str) -> list[str]:
+    """What follows `python` to run a script: `FILE` for a .py path, else `-m MODULE`."""
+    return [script] if is_path(script) else ['-m', module_of(script)]
 
 
 @dataclass
@@ -144,7 +155,7 @@ class Run:
     @property
     def command(self) -> str:
         """The command line, for display."""
-        return shlex.join(['python', '-m', self.module, *self.argv])
+        return shlex.join(['python', *script_argv(self.script), *self.argv])
 
     def add(self, line: str):
         """Add a line of output."""
@@ -223,7 +234,7 @@ class Job:
     """A script waiting in a queue, with its arguments as they were when queued."""
 
     dir: Path  # Run folder
-    script: str  # Bare report script name, or a dotted module
+    script: str  # Bare report script name, a dotted module, or a .py path (a custom task)
     argv: list[str]  # Options, as shown in the queue
     queued: float = field(default_factory=time.time)
     priority: bool = False  # Queued ahead of the jobs without priority
@@ -417,7 +428,7 @@ async def _sample_memory(r: Run, every: float = 2):
 async def execute(r: Run, on_finished: Callable[[Run], None] | None, then: Callable[[], None]):
     """Run a script, streaming its output into the run, then call on_finished(r) and then() (start the next job)."""
     env = {**os.environ, 'MPLBACKEND': 'Agg', 'PYTHONUNBUFFERED': '1'}
-    cmd = [sys.executable, '-m', r.module, *r.argv]
+    cmd = [sys.executable, *script_argv(r.script), *r.argv]
     shutdown = False
     sampler = None
     try:

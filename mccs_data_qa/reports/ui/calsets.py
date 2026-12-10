@@ -50,7 +50,7 @@ DEFAULT_ROOT = Path.cwd()
 
 
 SET_YAML = 'calibration_set.yaml'
-# Report name: script, in card order
+# Report name: script, in card order; custom_tasks.register() adds the custom tasks after these
 SCRIPTS = {
     'quicklook': 'quicklook_aa1',
     'calibration': 'run_stefcal',
@@ -61,17 +61,18 @@ SCRIPTS = {
     'diagnose': 'diagnose',
 }
 CALIBRATION = ('calibration', 'holo_suncal')  # Write a calibration run folder in reports/calibration/
-NEEDS_CAL = ('delay_fit', 'delay_compare', 'sensitivity')  # Read the {station}.cal files of calibration runs
+# Lists, not tuples, where custom_tasks.register() adds custom tasks
+NEEDS_CAL = ['delay_fit', 'delay_compare', 'sensitivity']  # Read the {station}.cal files of calibration runs
 FITS_CAL = ('delay_fit', 'delay_compare')  # Write delay fits, to `delay_fit/<run>` per calibration run read
-OPTIONAL_CAL = ('diagnose',)  # Can read a calibration run, if one is picked
+OPTIONAL_CAL = ['diagnose']  # Can read a calibration run, if one is picked
 # Delay fit's Fit new (runs without a fit) and Refit all (every run); Delay comparison's Compare all (every run).
 # In a batch, each set's own runs
 FIT_NEW, FIT_ALL = 'new', 'all'
 DELAY_CAL = ('sensitivity',)  # Can also read a delay fit run, with its calibration run's amplitudes
 INDENTED = ('delay_fit', 'delay_compare')  # Cards shown under the Calibration card
-PRIORITY = ('quicklook',)  # Queued ahead of the other reports
-DAY_ONLY = ('holo_suncal',)  # Need the Sun up
-TWO_INTEGRATIONS = ('sensitivity',)  # Need two integrations per channel, for difference images
+PRIORITY = ['quicklook']  # Queued ahead of the other reports
+DAY_ONLY = ['holo_suncal']  # Need the Sun up
+TWO_INTEGRATIONS = ['sensitivity']  # Need two integrations per channel, for difference images
 # Report name: (icon, title, one-line description) for its card
 INFO = {
     'quicklook': ('visibility', 'Quicklook', 'Calibrates one channel; all-sky images and station comparison.'),
@@ -370,7 +371,8 @@ def run_for(d: Path, name: str) -> Run | None:
     """
     r = REPORTS.runs.get(d) or Run.load(d)
     if r is None and has_report(d):
-        r = Run(d, SCRIPTS[name], [], (d / 'index.html').stat().st_mtime, returncode=0)
+        # .get(): a report of a custom task no longer in the tasks file still shows
+        r = Run(d, SCRIPTS.get(name, name), [], (d / 'index.html').stat().st_mtime, returncode=0)
     return r
 
 

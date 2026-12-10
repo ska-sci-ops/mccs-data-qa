@@ -23,7 +23,7 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from mccs_data_qa.reports.ui.argparse_form import PARSERS, Field, default_values, missing_required
+from mccs_data_qa.reports.ui.argparse_form import PARSER_ERRORS, PARSERS, Field, default_values, missing_required
 from mccs_data_qa.reports.ui.disk import WARM_EVERY, refresh_sets, warm
 from mccs_data_qa.reports.ui.jobs import RUNNING_ELSEWHERE, Job, JobQueue, Run, ago, cancel_run, gib, module_of
 from mccs_data_qa.reports.ui.ui_kit import (
@@ -598,6 +598,8 @@ class ReportPage:
         with box:
             if task.module in PARSERS:
                 options_form(*self.form(task), self.labels, self.only_when)
+            elif task.module in PARSER_ERRORS:  # E.g. a custom task's script that doesn't import
+                ui.label(f'Cannot load the options: {PARSER_ERRORS[task.module]}').classes('text-xs text-negative')
             else:
                 ui.label('Loading options...').classes('text-xs')
                 self.view['loading'] = True  # tick() rebuilds the cards once the parsers are in
@@ -725,7 +727,8 @@ class ReportPage:
         if shown != d:
             status, color = f'not run; showing {shown.name}', 'grey-7'
         fields, values = self.form(task) if task.module in PARSERS else ([], {})
-        reason = self.unavailable(item, task, values)
+        error = PARSER_ERRORS.get(task.module) if task.module not in PARSERS else None
+        reason = f'Cannot load its options: {error}' if error else self.unavailable(item, task, values)
         note = reason or self.warning(item, task, values)
         if c['pick']:
             self.update_pick(item, task, c['pick'])
@@ -1013,7 +1016,7 @@ class ReportPage:
 
     def tick(self):
         s = self.item
-        if self.view['loading'] and all(t.module in PARSERS for t in self.tasks.values()):
+        if self.view['loading'] and all(t.module in PARSERS or t.module in PARSER_ERRORS for t in self.tasks.values()):
             self.reports.refresh()
         for name, c in self.cards.items():
             self.update_card(s, self.tasks[name], c)

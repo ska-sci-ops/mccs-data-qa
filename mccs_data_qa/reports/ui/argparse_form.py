@@ -6,14 +6,19 @@ apply for some values of another field (hidden_dests()).
 
 import argparse
 import copy
+import hashlib
 import importlib
+import importlib.util
 import shlex
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 # Field kinds. switch: store_true; select: choices; multiselect: choices with nargs '+'/'*';
 # number: int/float; list: nargs '+'/'*' without choices, as space-separated text;
 # optional: an option with nargs '?' and a const (e.g. --lossy [STEP]), as a switch and a value; text: anything else
 PARSERS: dict[str, argparse.ArgumentParser] = {}  # By module
+PARSER_ERRORS: dict[str, str] = {}  # Why a script's parser could not be loaded, by module
 FORM_VALUES: dict[tuple[str, str], dict] = {}  # Form values by (key, module): a browser's options persist across its pages
 
 
@@ -216,9 +221,39 @@ def argv_error(parser: argparse.ArgumentParser, argv: list[str]) -> str:
     return ''
 
 
+def import_script(module: str):
+    """Import a script: a dotted module, or a .py file (a custom task), with its folder on sys.path while it loads so
+    that it can import its neighbours, as it can when run as `python FILE`."""
+    if not module.endswith('.py'):
+        return importlib.import_module(module)
+    path = Path(module)
+    # A unique name per file, so two tasks with the same file name don't replace each other in sys.modules
+    name = f'mccs_ui_task_{path.stem}_{hashlib.sha1(str(path).encode()).hexdigest()[:8]}'
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'Cannot import {path}')
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    finally:
+        sys.path.remove(str(path.parent))
+    return mod
+
+
 def load_parser(module: str) -> argparse.ArgumentParser:
-    """Import a script and keep its `build_parser()` in PARSERS. Can take seconds: call from a thread."""
-    PARSERS[module] = importlib.import_module(module).build_parser()
+    """Import a script (a module, or a custom task's .py file) and keep its `build_parser()` in PARSERS. Can take
+    seconds: call from a thread."""
+    try:
+        PARSERS[module] = import_script(module).build_parser()
+    except Exception as err:
+        PARSER_ERRORS[module] = f'{type(err).__name__}: {err}'  # Shown on its card, which would wait for it otherwise
+        raise
+    PARSER_ERRORS.pop(module, None)
     return PARSERS[module]
 
 
