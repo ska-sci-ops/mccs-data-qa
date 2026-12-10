@@ -5,10 +5,10 @@ station), pick a set to see its yaml, and run reports on it (see calsets.py for 
 Delay fit and sensitivity read the runs picked on their cards (Delay fit also has Fit new and Refit all); Delay
 comparison plots every delay fit. Reports wait in a queue shared across sets, managed from the Queue button in the
 header, which also sets how many run at once. Quicklooks go to the front of the queue.
-Every finished job is listed on the Job history page (`jobs/`, job_history.py), which also shows the logs of
+Every finished job is listed on the History page (`jobs/`, job_history.py), which also shows the logs of
 conversions and database updates. Each page's header links to the others.
 
-The Calibration browser page (`sets/`, calibration_browser.py) lists every set in `<db>/calibration_sets.xlsx`,
+The Browse sets page (`sets/`, calibration_browser.py) lists every set in `<db>/calibration_sets.xlsx`,
 converts sets and updates the database.
 
 The report page is a report_page.ReportPage, built from ui_kit's components; the styles are in ui_kit.css and
@@ -168,11 +168,11 @@ QUEUE_TIP = 'Running, queued and recently completed reports, conversions and dat
 # goes after QUEUE_AFTER
 PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
-    'sets/': ('Calibration browser', 'table_view', 'Browse, convert and update the calibration sets'),
-    'jobs/': ('Job history', 'history', 'Every finished job, and the logs of conversions and database updates'),
+    'sets/': ('Browse sets', 'table_view', 'Browse, convert and update the calibration sets'),
     'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv)'),
+    'jobs/': ('History', 'history', 'Every finished job, and the logs of conversions and database updates'),
 }
-QUEUE_AFTER = 'sets/'
+QUEUE_AFTER = 'observations/'
 # Shown in the About dialog (Reviewer menu > About)
 ABOUT_PACKAGES = ('mccs-data-qa', 'ska-low-mccs-calibration', 'ska-ost-low-uv')
 CHANGELOG = Path(__file__).parents[3] / 'CHANGELOG.md'  # Repo root; found in a checkout or editable install
@@ -701,7 +701,7 @@ class CalibrationPage(ReportPage):
             f'Delete set {s.name}?', 'Delete set', 'delete_forever', color='negative',
             body='This permanently deletes the whole folder:', mono=str(s), typed=s.name, warn_color='negative',
             warn=f'Its UVX files, {SET_YAML}, every report and all QA marks go. This cannot be undone. '
-            'If its data is still on the server, it can be converted again from the Calibration browser.',
+            'If its data is still on the server, it can be converted again from Browse sets.',
         ):
             return
         try:
@@ -723,7 +723,7 @@ def index():
     CalibrationPage().build()
 
 
-# --- Grid columns, shared with the Calibration browser (calibration_browser.py) -------------------------------
+# --- Grid columns, shared with Browse sets (calibration_browser.py) -------------------------------
 
 
 def set_columns() -> list[dict]:

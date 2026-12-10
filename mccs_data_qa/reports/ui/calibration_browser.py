@@ -1,8 +1,8 @@
-"""calibration_browser.py: The Calibration browser page (`sets/`) of the report UI.
+"""calibration_browser.py: The Browse sets page (`sets/`) of the report UI.
 
 Lists every set in `<db>/calibration_sets.xlsx`, converts a set into `--root` with mccs-convert-set, and updates
 the database (mccs-spider, then mccs-analyse). These run in their own queue (calsets.TOOLS), alongside the
-reports; their logs are on the Job history page. Registered by report_ui.main(); the grid columns are
+reports; their logs are on the History page. Registered by report_ui.main(); the grid columns are
 report_ui.set_columns().
 """
 
@@ -61,7 +61,7 @@ _SPIDER: dict[str, dict] = {}  # Update database options per browser, kept acros
 
 @ui.page('/sets/')
 async def sets_page():
-    """Calibration browser: a grid of calibration_sets.xlsx with a Convert button per set, and the database update."""
+    """Browse sets: a grid of calibration_sets.xlsx with a Convert button per set, and the database update."""
     root, db = STATE['root'], STATE['db']
     xlsx = db / 'calibration_sets.xlsx'
     # Filled by reload_if_new() once the page is sent: reading the workbook can outlast the page's 3 s response_timeout
@@ -126,7 +126,7 @@ async def sets_page():
         ui.navigate.to('../')
 
     def show_tool(d: Path):
-        """Open the Job history page on the convert / database-update job in a folder: its run, or the queued job
+        """Open the History page on the convert / database-update job in a folder: its run, or the queued job
         until it starts."""
         r, job = TOOLS.runs.get(d), TOOLS.job(d)
         nav()['show_tool'] = placeholder_run(job) if job and not (r and r.live) else r or Run.load(d)
@@ -154,7 +154,7 @@ async def sets_page():
             ui.notify(f'Not converted: {err}', type='negative')
             return
         TOOLS.add(Job(conv, CONVERT, argv, by=reviewer()))
-        ui.notify(f'Converting set {row["set_id"]}: its log is on the Job history page')
+        ui.notify(f'Converting set {row["set_id"]}: its log is on the History page')
         refresh_rows()
 
     async def confirm_reconvert(row: dict, d: Path) -> bool:
@@ -177,7 +177,7 @@ async def sets_page():
         argv += ['--no-upload'] * (not spider['upload'])
         # Always a new job: finished runs stay in TOOLS.runs, so checking only for a run would never queue another
         TOOLS.add(Job(d, SPIDER, argv, by=reviewer()))
-        ui.notify('Updating the database: its log is on the Job history page')
+        ui.notify('Updating the database: its log is on the History page')
 
     async def on_cell(e):
         a = e.args
@@ -241,7 +241,7 @@ async def sets_page():
     report_theme()
     with ui.header().classes('items-center gap-2'):
         brand(TITLE)
-        ui.label('Calibration browser').classes('text-subtitle1 opacity-80')
+        ui.label('Browse sets').classes('text-subtitle1 opacity-80')
         ui.space()
         header_nav(
             'sets/',

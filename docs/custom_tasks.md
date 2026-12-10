@@ -7,7 +7,7 @@ next to the built-in reports, and runs it the same way:
 - an **Options** form built from the script's argparse parser;
 - **Run** and **Batch** (the same options on many sets), through the shared reports queue and its Queue menu;
 - the **Log** tab, which streams the script's output, and the **Report** tab, which shows its `index.html`;
-- resume after a UI restart, the Job history page, and the report's icon in the set grid.
+- resume after a UI restart, the History page, and the report's icon in the set grid.
 
 Code: `mccs_data_qa/reports/ui/custom_tasks.py`. Tests: `tests/test_custom_tasks.py`.
 

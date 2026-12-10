@@ -1,9 +1,9 @@
-"""job_history.py: The Job history page (`jobs/`) of the report UI.
+"""job_history.py: The History page (`jobs/`) of the report UI.
 
 Lists every finished report, or every finished conversion and database update (a toggle swaps them), newest
-first, from jobs.HISTORY (`<root>/.job_history.jsonl`), in a grid filtered like the Calibration browser's; click one
+first, from jobs.HISTORY (`<root>/.job_history.jsonl`), in a grid filtered like the one on Browse sets; click one
 to see its log below. The log panel also follows a running or queued conversion or database update, picked from the
-Queue menu or the Calibration browser. Runs from before the history file existed are added with
+Queue menu or Browse sets. Runs from before the history file existed are added with
 `python -m mccs_data_qa.reports.ui.jobs --backfill ROOT`. Registered by report_ui.main().
 """
 
@@ -61,9 +61,9 @@ def history_row(i: int, rec: dict) -> dict:
 
 @ui.page('/jobs/')
 def jobs_page():
-    """Job history: finished reports, or conversions and database updates, in a filterable grid; the one clicked, or
+    """History: finished reports, or conversions and database updates, in a filterable grid; the one clicked, or
     a conversion or database update picked from the Queue menu, shows its log below."""
-    shown = nav().pop('show_tool', None)  # Picked in another page's Queue menu or the Calibration browser
+    shown = nav().pop('show_tool', None)  # Picked in another page's Queue menu or Browse sets
     # mtime -1: not read yet, so the first reload clears 'loading'. live: the log follows TOOLS (a picked tool run)
     view = {'mtime': -1, 'records': [], 'rows': [], 'kind': 'tool' if shown else 'report', 'live': False}
 
@@ -135,7 +135,7 @@ def jobs_page():
     report_theme()
     with ui.header().classes('items-center gap-2'):
         brand(TITLE)
-        ui.label('Job history').classes('text-subtitle1 opacity-80')
+        ui.label('History').classes('text-subtitle1 opacity-80')
         ui.space()
         header_nav(
             'jobs/',

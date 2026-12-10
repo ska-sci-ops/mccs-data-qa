@@ -53,7 +53,7 @@ Or convert from the UI: start it with the database folder (and the DAQ folder, i
 mccs-report-ui --root sweeps --db db [--daq-dir /home/jovyan/daq-data]
 ```
 
-then open **Calibration browser** in the header. It lists every set in `db/calibration_sets.xlsx`, with
+then open **Browse sets** in the header. It lists every set in `db/calibration_sets.xlsx`, with
 per-column filters, a search box, CSV export, the set QA marked in the report UI, and a Convert button per
 row. Conversions go into `--root` with the Convert options. **Update database** runs `mccs-spider --analyse`
 (spider, then `mccs-analyse`, then the acacia upload, which a switch can turn off) and reloads the table. Its
@@ -65,7 +65,7 @@ A set's **Set** tab has **Delete reports** (keeps the data, conversion log and s
 (the whole folder; type its name to confirm). Both only work on sets inside `--root` with nothing running or
 queued on them.
 
-Tag sets, e.g. `#dcp-night-comparison`, in the **Set** tab or the Calibration browser's set panel (unconverted
+Tag sets, e.g. `#dcp-night-comparison`, in the **Set** tab or the set panel on Browse sets (unconverted
 sets too). Tags are kept in `db/set_tags.json` by folder name, so they survive Delete set and re-conversion and go
 up with the acacia upload. Search `#dcp-night-comparison` or filter the **Tags** column to find them; the folder
 list shows a set's tags on hover.
@@ -81,7 +81,7 @@ tabs, like the built-in reports. See [docs/custom_tasks.md](docs/custom_tasks.md
 script must do.
 
 QA marks record the reviewer's initials, set from the
-header chip and kept per browser. Jobs record them too, shown in the Queue menu and Job history. Report and Convert
+settings menu (cog) in the header and kept per browser. Jobs record them too, shown in the Queue menu and History. Report and Convert
 options are kept per browser.
 
 Several people can each run their own UI on the same `--root`. A report or conversion another UI is running shows

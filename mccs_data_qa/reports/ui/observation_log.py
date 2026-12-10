@@ -103,7 +103,7 @@ async def observations_page():
             ).props('flat dense no-caps').tooltip('Download the filtered rows')
             ui.space()
             updated = ui.label(csv_text()).classes('text-xs text-grey-7')
-        empty = ui.label(f'No {csv} yet: run Update database on the Calibration browser.').classes('text-orange-9')
+        empty = ui.label(f'No {csv} yet: run Update database on the Browse sets page.').classes('text-orange-9')
         empty.set_visibility(not csv.exists())
         grid = ui.aggrid(
             {

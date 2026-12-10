@@ -5,6 +5,13 @@ The report UI shows this file under Reviewer > About.
 
 ## [Unreleased]
 
+### Changed
+
+- Header order is now Reports, Browse sets, Observation log, Queue, History. *Calibration browser* is renamed *Browse
+  sets* and *Job history* is renamed *History*.
+- The reviewer button in the header is a settings cog with no initials; the initials are still set in its menu, next
+  to About.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added

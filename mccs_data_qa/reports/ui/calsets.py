@@ -13,7 +13,7 @@ Reports run from REPORTS, a queue shared across sets, as many at once as its Que
 to its front, and reports that read calibration runs wait for them. Conversions and database updates run from TOOLS,
 alongside, with their own setting.
 Also here: QA marks of sets, runs and stations, set tags, deleting and importing, and the rows of the
-Calibration browser's grid, read from `<db>/calibration_sets.xlsx`.
+the Browse sets grid, read from `<db>/calibration_sets.xlsx`.
 """
 
 import contextlib
@@ -1036,7 +1036,7 @@ def warm_index(s: Path | None, dirs: list[Path], caldirs: list[Path], folders: l
 
 
 def warm_sets(root: Path, folders: list[Path]):
-    """What the Calibration browser's refresh_rows() reads from disk, read in a worker thread (see warm()).
+    """What the Browse sets page's refresh_rows() reads from disk, read in a worker thread (see warm()).
 
     Only reads that are missing touch the disk: a set's reads are kept until it changes (see disk.py)."""
     names = folder_names(root)

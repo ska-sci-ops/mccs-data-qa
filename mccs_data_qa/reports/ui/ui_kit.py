@@ -267,15 +267,15 @@ async def ask_reviewer() -> bool:
 
 
 def reviewer_chip(about: Callable[[], None] | None = None):
-    """Header button showing the reviewer's initials, highlighted when unset, with a menu to change them and, if
-    about is given, an About entry that calls it."""
+    """Header settings button, highlighted while the reviewer's initials are unset, with a menu to change them and,
+    if about is given, an About entry that calls it."""
     store = app.storage.user
     store.setdefault('initials', '')
-    btn = ui.button(icon='person').props('unelevated rounded dense no-caps padding="2px 12px"')
+    btn = ui.button(icon='settings').props('unelevated round dense')
 
     def show():
         i = store['initials']
-        btn.set_text(f'Reviewer: {i}' if i else 'Set reviewer')
+        btn.tooltip(f'Settings (reviewer: {i})' if i else 'Settings: set your reviewer initials')
         btn.props(f'color={"white" if i else "accent"} text-color={"primary" if i else "white"}')
 
     with btn, ui.menu().classes('p-3 w-64') as menu:
