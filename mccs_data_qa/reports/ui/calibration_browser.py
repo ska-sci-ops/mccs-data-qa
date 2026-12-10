@@ -38,10 +38,8 @@ from mccs_data_qa.reports.ui.calsets import (
 from mccs_data_qa.reports.ui.disk import WARM_EVERY, warm
 from mccs_data_qa.reports.ui.jobs import Job, Run, ago
 from mccs_data_qa.reports.ui.report_ui import (
-    QUEUE_TIP,
     TITLE,
-    offer_resume,
-    page_links,
+    header_nav,
     queue_views,
     report_theme,
     set_columns,
@@ -52,9 +50,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     confirm,
     options_form,
     placeholder_run,
-    queue_menu,
     reviewer,
-    reviewer_chip,
     search_table,
     tag_select,
 )
@@ -247,16 +243,13 @@ async def sets_page():
         brand(TITLE)
         ui.label('Calibration browser').classes('text-subtitle1 opacity-80')
         ui.space()
-        queue_menu(
+        header_nav(
+            'sets/',
             queue_views(
                 lambda r: (nav().update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
                 lambda r: (nav().update(show_tool=r), ui.navigate.to('../jobs/')),
             ),
-            QUEUE_TIP,
         )
-        page_links('sets/')
-        offer_resume()
-        reviewer_chip()
 
     with ui.column().classes('w-full gap-3'):
         with ui.row().classes('w-full items-center gap-2'):

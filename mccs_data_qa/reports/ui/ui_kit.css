@@ -42,6 +42,22 @@ body { background: var(--skao-bg); color: var(--skao-navy); }
 .eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: .72rem; font-weight: 600;
   color: var(--skao-magenta); }
 .q-header { background: linear-gradient(100deg, var(--skao-navy) 45%, var(--skao-plum) 80%, var(--skao-pink)); }
+/* Page switches are full reloads: a cross-document view transition keeps the header in place and cross-fades the
+   rest (Chromium 126+, Safari 18.2+; other browsers just load the page) */
+@view-transition { navigation: auto; }
+.q-header { view-transition-name: app-header; }
+::view-transition-group(app-header) { animation-duration: 0s; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .15s; }
+/* Header link of the page shown (ui_kit.nav_button()): underlined and bold, like an active tab */
+.q-header .nav-active { font-weight: 700; background: rgba(255, 255, 255, .14); box-shadow: inset 0 -3px var(--skao-white);
+  border-radius: 4px 4px 0 0; }
+/* Changelog in the About dialog */
+.changelog h1 { font-size: 1.4rem; font-weight: 300; margin: .6rem 0; }
+.changelog h2 { font-size: 1.1rem; font-weight: 600; margin: 1rem 0 .3rem; border-bottom: 1px solid var(--skao-line); }
+.changelog h3 { font-size: .8rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em;
+  color: var(--skao-magenta); margin: .6rem 0 .2rem; }
+.changelog ul { margin: 0 0 .4rem 1.2rem; list-style: disc; }
+.changelog li { margin: .1rem 0; }
 .q-card--bordered, .q-tab-panels { border: 1px solid var(--skao-line); border-radius: 8px; }
 .skao-selected { background: var(--skao-tint); box-shadow: inset 3px 0 var(--skao-magenta); }
 /* Date sections of the folder list: icon column as narrow as the folder rows', so names line up */

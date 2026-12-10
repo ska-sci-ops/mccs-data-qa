@@ -12,8 +12,8 @@ from nicegui import run, ui
 
 from mccs_data_qa.reports.ui.calsets import STATE, nav, set_of
 from mccs_data_qa.reports.ui.jobs import ago
-from mccs_data_qa.reports.ui.report_ui import QUEUE_TIP, TITLE, offer_resume, page_links, queue_views, report_theme
-from mccs_data_qa.reports.ui.ui_kit import GRID_OPTIONS, brand, queue_menu, reviewer_chip
+from mccs_data_qa.reports.ui.report_ui import TITLE, header_nav, queue_views, report_theme
+from mccs_data_qa.reports.ui.ui_kit import GRID_OPTIONS, brand
 
 
 def spider_grid(csv: Path) -> tuple[list[dict], list[dict]]:
@@ -75,16 +75,13 @@ async def observations_page():
         brand(TITLE)
         ui.label('Observation log').classes('text-subtitle1 opacity-80')
         ui.space()
-        queue_menu(
+        header_nav(
+            'observations/',
             queue_views(
                 lambda r: (nav().update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
                 lambda r: (nav().update(show_tool=r), ui.navigate.to('../jobs/')),
             ),
-            QUEUE_TIP,
         )
-        page_links('observations/')
-        offer_resume()
-        reviewer_chip()
 
     with ui.column().classes('w-full gap-3'):
         with ui.row().classes('w-full items-center gap-2'):

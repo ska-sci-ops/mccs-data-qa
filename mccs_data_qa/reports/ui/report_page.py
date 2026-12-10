@@ -3,7 +3,7 @@
 A ReportPage subclass says what an item is, where each task's runs go and what they need, through the hook methods
 below; the template lays out the page:
 
-- header: drawer and task toggles, brand and title, the selected item, the Queue menu, the page's own buttons and
+- header: drawer and task toggles, brand and title, the selected item, then header_end(): the Queue menu and
   the reviewer chip;
 - left drawer: a folder browser listing items with their state, searchable, and a table of the folder's items;
 - task cards, one per Task: status, why it can't run, runs to read, Report/Log/Options/Batch/Run, or a custom body;
@@ -297,8 +297,10 @@ class ReportPage:
         """Load the page's styles, scripts and colours (see ui_kit.theme())."""
         theme()
 
-    def header_buttons(self):
-        """The page's own header buttons, after the Queue menu."""
+    def header_end(self):
+        """End of the header, after the selected item: by default the Queue menu and the Reviewer menu."""
+        queue_menu(self.queue_views(), self.queue_tip)
+        reviewer_chip()
 
     def queue_views(self) -> list[QueueView]:
         """Queues in the Queue menu."""
@@ -331,9 +333,7 @@ class ReportPage:
             brand(self.title)
             self.item_title = ui.label().classes('text-subtitle1 opacity-80')
             ui.space()
-            queue_menu(self.queue_views(), self.queue_tip)
-            self.header_buttons()
-            reviewer_chip()
+            self.header_end()
         columns = self.table_columns()
         if columns:
             with ui.dialog() as self.table_dialog, ui.card().style('width: min(1200px, 95vw); max-width: none'):

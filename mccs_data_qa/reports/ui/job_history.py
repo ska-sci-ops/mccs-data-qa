@@ -15,8 +15,8 @@ from nicegui import ui
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.calsets import CONVERT, SPIDER, TOOLS, nav, run_label, set_of, tool_label
 from mccs_data_qa.reports.ui.jobs import Run, gib, history_run, read_history
-from mccs_data_qa.reports.ui.report_ui import QUEUE_TIP, TITLE, offer_resume, page_links, queue_views, report_theme, tool_status
-from mccs_data_qa.reports.ui.ui_kit import GRID_OPTIONS, LogView, brand, queue_menu, reviewer_chip, url
+from mccs_data_qa.reports.ui.report_ui import TITLE, header_nav, queue_views, report_theme, tool_status
+from mccs_data_qa.reports.ui.ui_kit import GRID_OPTIONS, LogView, brand, url
 
 COLUMNS = [
     {'field': 'finished', 'headerName': 'Finished', 'width': 150, 'sort': 'desc'},  # 'YYYY-MM-DD HH:MM' sorts as text
@@ -137,16 +137,13 @@ def jobs_page():
         brand(TITLE)
         ui.label('Job history').classes('text-subtitle1 opacity-80')
         ui.space()
-        queue_menu(
+        header_nav(
+            'jobs/',
             queue_views(
                 lambda r: (nav().update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
                 show_live,
             ),
-            QUEUE_TIP,
         )
-        page_links('jobs/')
-        offer_resume()
-        reviewer_chip()
 
     with ui.column().classes('w-full gap-3'):
         with ui.row().classes('w-full items-center gap-2'):

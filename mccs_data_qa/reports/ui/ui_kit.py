@@ -1,7 +1,8 @@
 """ui_kit: Generic NiceGUI building blocks of the report UI pages, with no knowledge of what the reports are.
 
 theme() loads the SKAO styles (ui_kit.css), page scripts (ui_kit.js) and colours; brand() puts the logo and title in
-a header. Also: dialogs, search boxes and tables, forms built from argparse parsers, QA-mark rows, tag editors, a
+a header, nav_button() links its pages and about_dialog() shows the package versions and changelog. Also: dialogs,
+search boxes and tables, forms built from argparse parsers, QA-mark rows, tag editors, a
 log viewer that follows a run, and the Queue menu of the job queues.
 """
 
@@ -9,8 +10,10 @@ import functools
 import json
 import re
 import shlex
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 from urllib.parse import quote
 
@@ -91,6 +94,76 @@ def brand(title: str):
     ui.html((HERE.parent / 'skao_logo.svg').read_text(), sanitize=False).classes('skao-logo w-20 mx-2')
     ui.label(title).classes('text-h6')
 
+
+def nav_button(text: str, icon: str, tip: str, target: str, active: bool = False):
+    """Header link to a page. The page shown is marked: underlined and bold (.nav-active), and aria-current=page
+    for screen readers."""
+    btn = ui.button(text, icon=icon, on_click=lambda: ui.navigate.to(target)).props('flat no-caps color=white')
+    if active:
+        btn.classes('nav-active').props('aria-current=page')
+    return btn.tooltip(f'{tip} (this page)' if active else tip)
+
+
+def git_source(path: Path) -> str:
+    """Branch and short commit of the git checkout holding path, '+ local changes' if it has any; '' if not one."""
+
+    def git(*args) -> str:
+        return subprocess.run(['git', '-C', str(path), *args], check=False, capture_output=True, text=True, timeout=5).stdout.strip()
+
+    try:
+        commit = git('rev-parse', '--short', 'HEAD')
+        if not commit:
+            return ''
+        branch = git('rev-parse', '--abbrev-ref', 'HEAD')
+        dirty = ' + local changes' if git('status', '--porcelain', '--untracked-files=no') else ''
+        return f'{branch} @ {commit}{dirty}'
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def package_info(name: str) -> dict:
+    """{name, version, source} of an installed package. source says where it was installed from: the branch and
+    commit of an editable install's checkout or of a git URL install, else ''."""
+    try:
+        dist = metadata.distribution(name)
+    except metadata.PackageNotFoundError:
+        return {'name': name, 'version': 'not installed', 'source': ''}
+    source = ''
+    direct = json.loads(dist.read_text('direct_url.json') or '{}')  # PEP 610: set for URL and editable installs
+    url = direct.get('url', '')
+    if direct.get('dir_info', {}).get('editable') and url.startswith('file://'):
+        local = Path(url.removeprefix('file://'))
+        source = f'editable, {git_source(local) or local}'
+    elif vcs := direct.get('vcs_info'):
+        rev = vcs.get('requested_revision', '')
+        source = f'{url} {rev} @ {vcs.get("commit_id", "")[:7]}'.replace('  ', ' ')
+    return {'name': name, 'version': dist.version, 'source': source}
+
+
+def about_dialog(title: str, packages: tuple[str, ...], changelog: Path | None = None):
+    """Open a dialog with the installed versions of packages and, if the file exists, the rendered changelog."""
+    with ui.dialog() as dialog, ui.card().style('width: min(820px, 95vw); max-width: none'):
+        with ui.row().classes('w-full items-center no-wrap'):
+            ui.label(f'About {title}').classes('text-h6 grow')
+            ui.button(icon='close', on_click=dialog.close).props('flat round dense').tooltip('Close')
+        ui.label('Versions').classes('eyebrow')
+        ui.table(
+            columns=[
+                {'name': 'name', 'label': 'Package', 'field': 'name', 'align': 'left'},
+                {'name': 'version', 'label': 'Version', 'field': 'version', 'align': 'left'},
+                {'name': 'source', 'label': 'Installed from', 'field': 'source', 'align': 'left',
+                 'classes': 'font-mono text-xs', 'style': 'white-space: normal; word-break: break-all'},
+            ],
+            rows=[package_info(p) for p in packages],
+        ).props('dense flat bordered').classes('w-full')
+        ui.label('Changelog').classes('eyebrow mt-2')
+        if changelog is not None and changelog.is_file():
+            with ui.scroll_area().classes('w-full h-[55vh] border rounded'):
+                ui.markdown(changelog.read_text()).classes('px-4 changelog')
+        else:
+            ui.label('No changelog in this install.').classes('text-xs text-grey-7')
+    dialog.on('hide', dialog.delete)  # Built per open, so drop it once closed
+    dialog.open()
 
 
 def set_text(label, text: str):
@@ -193,8 +266,9 @@ async def ask_reviewer() -> bool:
     return bool(initials)
 
 
-def reviewer_chip():
-    """Header button showing the reviewer's initials, highlighted when unset, with a menu to change them."""
+def reviewer_chip(about: Callable[[], None] | None = None):
+    """Header button showing the reviewer's initials, highlighted when unset, with a menu to change them and, if
+    about is given, an About entry that calls it."""
     store = app.storage.user
     store.setdefault('initials', '')
     btn = ui.button(icon='person').props('unelevated rounded dense no-caps padding="2px 12px"')
@@ -204,10 +278,16 @@ def reviewer_chip():
         btn.set_text(f'Reviewer: {i}' if i else 'Set reviewer')
         btn.props(f'color={"white" if i else "accent"} text-color={"primary" if i else "white"}')
 
-    with btn, ui.menu().classes('p-3 w-64'):
+    with btn, ui.menu().classes('p-3 w-64') as menu:
         ui.label('Reviewer initials').classes('eyebrow')
         ui.label('Recorded with your QA marks, in this browser.').classes('text-xs text-grey-7')
         ui.input(placeholder='e.g. AB', on_change=show).bind_value(store, 'initials').props('dense autofocus')
+        if about is not None:
+            ui.separator().classes('my-2')
+            with ui.item(on_click=lambda: (menu.close(), about())).props('clickable dense').classes('rounded'):
+                with ui.item_section().props('avatar').classes('min-w-0 pr-2'):
+                    ui.icon('info_outline', size='xs')
+                ui.item_section('About')
     show()
 
 

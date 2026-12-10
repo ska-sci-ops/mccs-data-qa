@@ -96,10 +96,14 @@ from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, RunButton
 from mccs_data_qa.reports.ui.ui_kit import (
     STATUS_COLOR,
     QueueView,
+    about_dialog,
     confirm,
     load_max_jobs,
     mark_color,
     mark_row,
+    nav_button,
+    queue_menu,
+    reviewer_chip,
     search_table,
     tag_select,
     theme,
@@ -157,23 +161,35 @@ def queue_views(show_report, show_tool) -> list[QueueView]:
 
 QUEUE_TIP = 'Running, queued and recently completed reports, conversions and database updates'
 
-# The UI's pages, {URL relative to the report page: (button text, icon, tooltip)}
+# The UI's pages, {URL relative to the report page: (button text, icon, tooltip)}, in header order: the Queue menu
+# goes after QUEUE_AFTER
 PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
     'sets/': ('Calibration browser', 'table_view', 'Browse, convert and update the calibration sets'),
     'jobs/': ('Job history', 'history', 'Every finished job, and the logs of conversions and database updates'),
     'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv)'),
 }
+QUEUE_AFTER = 'sets/'
+# Shown in the About dialog (Reviewer menu > About)
+ABOUT_PACKAGES = ('mccs-data-qa', 'ska-low-mccs-calibration', 'ska-ost-low-uv')
+CHANGELOG = Path(__file__).parents[3] / 'CHANGELOG.md'  # Repo root; found in a checkout or editable install
 
 
-def page_links(here: str):
-    """Header buttons to every page but this one; here is this page's key in PAGES."""
+def header_nav(here: str, views: list[QueueView]):
+    """End of every page's header, the same on each: links to every page with the Queue menu among them (the page
+    shown marked, see nav_button()), the resume toast and the Reviewer menu.
+
+    Args:
+        here: This page's key in PAGES.
+        views: The Queue menu's queues (see queue_views()).
+    """
     up = '../' * here.count('/')
     for path, (text, icon, tip) in PAGES.items():
-        if path != here:
-            ui.button(text, icon=icon, on_click=lambda p=up + path: ui.navigate.to(p)).props(
-                'flat no-caps color=white'
-            ).tooltip(tip)
+        nav_button(text, icon, tip, up + path, active=path == here)
+        if path == QUEUE_AFTER:
+            queue_menu(views, QUEUE_TIP)
+    offer_resume()
+    reviewer_chip(about=lambda: about_dialog(TITLE, ABOUT_PACKAGES, CHANGELOG))
 
 
 def offer_resume():
@@ -397,9 +413,8 @@ class CalibrationPage(ReportPage):
         if choices:
             self.qa_menu(r.dir, choices)
 
-    def header_buttons(self):
-        page_links('')
-        offer_resume()
+    def header_end(self):
+        header_nav('', self.queue_views())
 
     def queue_views(self) -> list[QueueView]:
         return queue_views(self.show, lambda r: (nav().update(show_tool=r), ui.navigate.to('jobs/')))
