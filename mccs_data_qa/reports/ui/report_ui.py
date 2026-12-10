@@ -52,6 +52,7 @@ from mccs_data_qa.reports.ui.calsets import (
     SET_QA,
     SET_YAML,
     STATE,
+    nav,
     TOOLS,
     all_tags,
     by_line,
@@ -264,7 +265,7 @@ class CalibrationPage(ReportPage):
                     card=self.calibration_card if name == 'calibration' else None,
                 )
             )
-        super().__init__(STATE, REPORTS, tasks)
+        super().__init__(nav(), REPORTS, tasks)
 
     # --- Hooks ---
 
@@ -389,7 +390,7 @@ class CalibrationPage(ReportPage):
         offer_resume()
 
     def queue_views(self) -> list[QueueView]:
-        return queue_views(self.show, lambda r: (STATE.update(show_tool=r), ui.navigate.to('jobs/')))
+        return queue_views(self.show, lambda r: (nav().update(show_tool=r), ui.navigate.to('jobs/')))
 
     def tick_extra(self):
         if 'calibration' in self.cards and self.cal_list_state(self.item) != self.view.get('cal_list'):
@@ -672,8 +673,8 @@ class CalibrationPage(ReportPage):
             ui.notify(f'Not deleted: {err}', type='warning')
             return
         self.forget(lambda d: s in d.parents)
-        if STATE['set'] == s:
-            STATE['set'] = None
+        if self.state['set'] == s:
+            self.state['set'] = None
         ui.notify(f'Deleted set {s.name}')
         self.refresh_all()
         self.pick_options_update()
@@ -770,7 +771,7 @@ def main():
     )
     cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder of the eb-* DAQ folders')
     opts = cli.parse_known_args()[0]
-    STATE['dir'] = STATE['root'] = opts.root.expanduser().resolve()
+    STATE['root'] = opts.root.expanduser().resolve()
     STATE['db'], STATE['daq_dir'] = opts.db.expanduser().resolve(), opts.daq_dir.expanduser()
     jobs.HISTORY = STATE['root'] / jobs.HISTORY_NAME
     if hub := os.environ.get('JUPYTERHUB_SERVICE_PREFIX'):

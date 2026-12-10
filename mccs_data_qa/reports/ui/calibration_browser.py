@@ -25,6 +25,7 @@ from mccs_data_qa.reports.ui.calsets import (
     SET_YAML,
     SPIDER,
     STATE,
+    nav,
     TOOLS,
     all_tags,
     convert_dir,
@@ -122,14 +123,14 @@ async def sets_page():
         return f'{xlsx.name}, loading…' if xlsx.exists() else f'No {xlsx}'
 
     def open_in_reports(d: Path):
-        STATE['dir'], STATE['set'] = d.parent, d
+        nav().update(dir=d.parent, set=d)
         ui.navigate.to('../')
 
     def show_tool(d: Path):
         """Open the Job history page on the convert / database-update job in a folder: its run, or the queued job
         until it starts."""
         r, job = TOOLS.runs.get(d), TOOLS.job(d)
-        STATE['show_tool'] = placeholder_run(job) if job and not (r and r.live) else r or Run.load(d)
+        nav()['show_tool'] = placeholder_run(job) if job and not (r and r.live) else r or Run.load(d)
         ui.navigate.to('../jobs/')
 
     async def convert(row: dict):
@@ -245,8 +246,8 @@ async def sets_page():
         ui.space()
         queue_menu(
             queue_views(
-                lambda r: (STATE.update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
-                lambda r: (STATE.update(show_tool=r), ui.navigate.to('../jobs/')),
+                lambda r: (nav().update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
+                lambda r: (nav().update(show_tool=r), ui.navigate.to('../jobs/')),
             ),
             QUEUE_TIP,
         )

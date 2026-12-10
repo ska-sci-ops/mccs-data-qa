@@ -13,7 +13,7 @@ from pathlib import Path
 from nicegui import ui
 
 from mccs_data_qa.reports.ui import jobs
-from mccs_data_qa.reports.ui.calsets import CONVERT, SPIDER, STATE, TOOLS, run_label, set_of, tool_label
+from mccs_data_qa.reports.ui.calsets import CONVERT, SPIDER, TOOLS, nav, run_label, set_of, tool_label
 from mccs_data_qa.reports.ui.jobs import Run, gib, history_run, read_history
 from mccs_data_qa.reports.ui.report_ui import QUEUE_TIP, TITLE, offer_resume, page_links, queue_views, report_theme, tool_status
 from mccs_data_qa.reports.ui.ui_kit import GRID_OPTIONS, LogView, brand, queue_menu, reviewer_chip, url
@@ -62,7 +62,7 @@ def history_row(i: int, rec: dict) -> dict:
 def jobs_page():
     """Job history: finished reports, or conversions and database updates, in a filterable grid; the one clicked, or
     a conversion or database update picked from the Queue menu, shows its log below."""
-    shown = STATE.pop('show_tool', None)  # Picked in another page's Queue menu or the Calibration browser
+    shown = nav().pop('show_tool', None)  # Picked in another page's Queue menu or the Calibration browser
     # mtime -1: not read yet, so the first reload clears 'loading'. live: the log follows TOOLS (a picked tool run)
     view = {'mtime': -1, 'records': [], 'rows': [], 'kind': 'tool' if shown else 'report', 'live': False}
 
@@ -138,7 +138,7 @@ def jobs_page():
         ui.space()
         queue_menu(
             queue_views(
-                lambda r: (STATE.update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
+                lambda r: (nav().update(dir=set_of(r.dir).parent, set=set_of(r.dir), show_run=r), ui.navigate.to('../')),
                 show_live,
             ),
             QUEUE_TIP,

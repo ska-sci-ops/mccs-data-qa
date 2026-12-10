@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import h5py
+from nicegui import app
 import openpyxl  # noqa: F401  # import eagerly: pandas' lazy import from concurrent io_bound threads races ("partially initialized module")
 import pandas  # noqa: F401  # same reason
 
@@ -134,8 +135,16 @@ QA_ICON = {
 }
 
 
-# Browsed folder and selected set, kept across page reloads; db and DAQ folders for the sets page
-STATE = {'dir': DEFAULT_ROOT, 'set': None, 'filter': '', 'root': DEFAULT_ROOT, 'db': Path('db'), 'daq_dir': Path('/home/jovyan/daq-data')}
+# Settings shared by every user: the sets folder, and the db and DAQ folders for the sets page
+STATE = {'root': DEFAULT_ROOT, 'db': Path('db'), 'daq_dir': Path('/home/jovyan/daq-data')}
+
+_NAV: dict[str, dict] = {}  # Per browser, by the id in its cookie; in memory, so reset when the UI restarts
+
+
+def nav() -> dict:
+    """This browser's navigation state, kept across its page loads: 'dir' browsed, 'set' selected, 'filter' of the
+    folder list, and one-shot 'show_run' / 'show_tool'. Call it from a page or an event handler, not at import."""
+    return _NAV.setdefault(app.storage.browser['id'], {'dir': STATE['root'], 'set': None, 'filter': ''})
 
 
 # Kept by Delete reports: the conversion log belongs to the set, and the set QA mark is the reviewer's
