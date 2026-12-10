@@ -94,6 +94,7 @@ from mccs_data_qa.reports.ui import disk
 from mccs_data_qa.reports.ui.disk import read_json
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.jobs import QUEUES, Job, Run, ago, module_of, stop_all
+from mccs_data_qa.reports.ui.notebook_dialog import notebook_dialog
 from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, RunButton, Task
 from mccs_data_qa.reports.ui.ui_kit import (
     STATUS_COLOR,
@@ -414,6 +415,9 @@ class CalibrationPage(ReportPage):
         choices = () if r.live else qa_choices(r.dir)
         if choices:
             self.qa_menu(r.dir, choices)
+        ui.button('Notebook', icon='science', on_click=lambda: notebook_dialog(set_of(r.dir), r.dir)).props(
+            'flat dense no-caps'
+        ).tooltip('Start a Jupyter notebook on this set and run, from a template')
 
     def header_end(self):
         header_nav('', self.queue_views())
@@ -484,6 +488,10 @@ class CalibrationPage(ReportPage):
         root = STATE['root']
         outside = '' if root.resolve() in s.resolve().parents else f'Only sets inside {root} can be deleted.'
         with ui.row().classes('w-full justify-end gap-2 mt-4'):
+            ui.button('Analyse in a notebook', icon='science', on_click=lambda: notebook_dialog(s)).props(
+                'outline no-caps'
+            ).tooltip('Start a Jupyter notebook on this set, from a template')
+            ui.space()
             b = ui.button('Delete reports', icon='delete_sweep', color='orange', on_click=lambda: self.ask_delete_reports(s))
             b.props('unelevated no-caps').set_enabled(not outside and bool(report_paths(s)))
             b.tooltip(outside or 'Delete the reports, keeping the data, conversion log and set QA mark')
@@ -816,12 +824,27 @@ def main():
         metavar='FILE',
         help=f'YAML file of custom report tasks (repeatable; default ${custom_tasks.ENV}); see docs/custom_tasks.md',
     )
+    cli.add_argument(
+        '--notebook-dir',
+        type=Path,
+        default=Path('notebooks'),
+        help="Folder for the Notebook button's notebooks, one subfolder per set; outside --root (default: ./notebooks)",
+    )
+    cli.add_argument(
+        '--notebook-templates', type=Path, metavar='DIR', help='Folder of more notebook templates (see notebooks.py)'
+    )
     opts = cli.parse_known_args()[0]
     # Before ui.run(): the pages and preload_parsers() read SCRIPTS
     custom_tasks.load_and_register(custom_tasks.tasks_files(opts.tasks))
     STATE['root'] = opts.root.expanduser().resolve()
     STATE['db'], STATE['daq_dir'] = opts.db.expanduser().resolve(), opts.daq_dir.expanduser()
     jobs.HISTORY = STATE['root'] / jobs.HISTORY_NAME
+    STATE['notebook_dir'] = opts.notebook_dir.expanduser().resolve()
+    STATE['notebook_templates'] = opts.notebook_templates.expanduser() if opts.notebook_templates else None
+    STATE['hub'] = bool(os.environ.get('JUPYTERHUB_SERVICE_PREFIX'))
+    # The sets' folders hold data and reports only
+    if STATE['notebook_dir'] == STATE['root'] or STATE['root'] in STATE['notebook_dir'].parents:
+        cli.error(f'--notebook-dir {STATE["notebook_dir"]} is inside --root {STATE["root"]}: pick a folder outside it')
     jobs.UI_ID += f'-{opts.port}'  # Its saved jobs, apart from those of other UIs on the root
     if hub := os.environ.get('JUPYTERHUB_SERVICE_PREFIX'):
         print(f'In JupyterHub, open {hub}proxy/{opts.port}/ (needs jupyter-server-proxy)', flush=True)

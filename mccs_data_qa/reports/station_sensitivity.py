@@ -674,7 +674,9 @@ def run_sens(aa: ApertureArray, sky_model: str, prefix: str, nside: int = NSIDE_
             else np.zeros(len(aa.f), dtype=bool)
         ),
     )
-    hkl.dump(out, f'{prefix}_sensitivity.hkl')
+    # hickle can't store DataFrames natively and falls back to pickle, which hkl.load refuses to read;
+    # store each as (column names, float array) instead and rebuild in load_sensitivity
+    hkl.dump({k: frame_to_plain(v) if isinstance(v, pd.DataFrame) else v for k, v in out.items()}, f'{prefix}_sensitivity.hkl')
     i = out['i']
     logger.info(
         f'[sens] {aa.name}: median rho_I = {np.nanmedian(i["rho_i"]):.3f}, rho_V = {np.nanmedian(i["rho_v"]):.3f}, '
@@ -682,6 +684,16 @@ def run_sens(aa: ApertureArray, sky_model: str, prefix: str, nside: int = NSIDE_
         f'median station SEFD_I = {np.nanmedian(i["sefd_i_st"]):.0f} Jy'
     )
     logger.info(f'[sens] {aa.name}: wrote {prefix}_sensitivity.hkl and _sensitivity_{{xx,yy,i}}.csv')
+
+
+def frame_to_plain(df: pd.DataFrame) -> dict:
+    """DataFrame -> pickle-free dict for hickle: column names plus a float64 (n_rows, n_cols) array."""
+    return {'columns': [str(c) for c in df.columns], 'values': df.to_numpy(dtype='float64')}
+
+
+def plain_to_frame(d: dict) -> pd.DataFrame:
+    """Inverse of frame_to_plain."""
+    return pd.DataFrame(np.asarray(d['values']), columns=[str(c) for c in d['columns']])
 
 
 def stack_nan(maps: list) -> np.ndarray:
@@ -723,6 +735,8 @@ def load_sensitivity(outdir: str, stations: list, spike_thr: float, senscalc_tab
         d = hkl.load(os.path.join(outdir, f'{s}_sensitivity.hkl'))
         if 'sefd_ratio_map' not in d:
             raise ValueError(f'{s}: hkl predates the Stokes I, Q, U, V columns; rerun --steps sens')
+        for key in ('xx', 'yy', 'i'):
+            d[key] = plain_to_frame(d[key])
         # Older hkl files have no cal_flags
         d['cal_flags'] = np.asarray(d.get('cal_flags', np.zeros(len(d['f_mhz']), dtype=bool)), dtype=bool)
         for key in ('xx', 'yy', 'i'):

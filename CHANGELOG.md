@@ -5,67 +5,180 @@ The report UI shows this file under Reviewer > About.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-10
+
 ### Added
 
+- Notebooks on a set: a Notebook button on the report page and *Analyse in a notebook* on the set page write a Jupyter
+  notebook from a template, with the set's paths filled in, and open it in a running JupyterLab (through the hub in
+  JupyterHub). Built-in templates: Blank, Set overview, Compare calibration runs and Diagnose trends across sets.
+  `--notebook-dir` (default `./notebooks`, must be outside `--root`) says where they are written, and
+  `--notebook-templates DIR` adds or replaces templates. Templates are notebooks or jupytext percent-format scripts
+  with a `parameters` cell, as in papermill.
+- `mccs_data_qa.calset`: `open_set()` and `open_sets()` give a calibration set's stations, UVX files and report runs,
+  with loaders for calibration solutions, delay fits, diagnose tables and sensitivity, for use in notebooks and
+  scripts. Read-only, and loads without nicegui.
+- The `notebook` extra now also installs nbformat, nbclient, nbconvert and ipykernel.
 - Custom report tasks: `mccs-report-ui --tasks FILE` (or `$MCCS_REPORT_UI_TASKS`) adds report scripts from a YAML
   tasks file as cards on every set, with forms, Run, Batch, queue, logs and reports like the built-in reports. Scripts
   can be `.py` files or modules. See `docs/custom_tasks.md`.
 - A card whose script fails to import says why (*Cannot load its options: …*) instead of *Loading options…*.
 - Header navigation, the same on every page of the report UI: Reports, Calibration browser, Queue, Job history and
-  Observation log, in that order, with the page shown underlined and marked `aria-current="page"`.
-- The header stays in place while you switch between pages, and the rest of the page cross-fades (a cross-document
-  view transition, in Chromium-based browsers and Safari 18.2+; other browsers load the page as before).
+  Observation log, in that order, with the page shown underlined and marked `aria-current="page"`. The header stays in
+  place while you switch pages, and the rest of the page cross-fades (a cross-document view transition, in
+  Chromium-based browsers and Safari 18.2+).
 - Reviewer menu > About: the versions of mccs-data-qa, ska-low-mccs-calibration and ska-ost-low-uv, where each was
   installed from (git branch and commit), and this changelog.
-
-## [0.1.0] - 2026-12-10
-
-First version as mccs-data-qa (renamed from mccs-spider-search on 2026-10-26), with the report scripts moved in from
-ska-ost-low-uv.
-
-### Added
-
-- Report UI (`mccs-report-ui`), built on NiceGUI:
-  - Reports page: folder browser with collapsible date sections, set tags and search, a table view of a folder's
-    sets, task cards per report, and Item, Log, Report and Files tabs for each run.
-  - Calibration browser: browse, convert (optionally lossy) and delete calibration sets, update the database, and flag
-    sets whose files are no longer on disk.
-  - Job history page: every finished job in a filterable grid, with logs in a dialog.
-  - Observation log page: every row of `latest.csv`.
-  - Queue menu: several job queues, several jobs at once, move-to-top and run-now, memory use per run.
-  - Batch runs across sets; resume of calibration runs after a UI restart; several UIs can share one root.
-  - QA marks per station with reviewer initials, kept per browser.
-- Reports: StefCal calibration, MCCS station calibration (`ska-low-mccs-calibration`, incl. sun-ext and
-  `--reuse-cal`), delay fit and delay comparison, Sun holography (with `--eep` correction), station sensitivity, and
-  Diagnose (per-antenna fault checks, written as Parquet for trends across sets).
-- `mccs-convert-set`: convert a calibration set to UVX by Set ID, writing `calibration_set.yaml`.
-- `organize_sweeps` to file loose sweeps into set folders, and `compress_reports` to tar a set's reports.
-- `--min-baseline` StefCal cut (15 m by default for Sun-only calibrations); HEALPix and compressed EEPs as `--beam`
-  choices; NSIDE as a report option.
-- Real-sweep test fixture and end-to-end test.
+- Observation log page listing every row of `latest.csv`.
+- Diagnose results are written as Parquet, for trends across sets.
+- Stations outside AA1 are accepted, falling back to a compact grid.
 
 ### Changed
 
-- Set IDs are derived from the UTC date and LST, and set folders are named `set_<date>_<LST>`.
-- Sun holography defaults to 160 MHz, clear of the milsat band.
-- The report channel is picked by frequency, not index.
-- The browsed folder and selected set are kept per browser, not shared by every user.
+- Several report UIs can share a root safely, and the queue is saved as it changes.
 - Reports limit their parallel workers, to leave GPU and host memory free.
-- A set's files are read again only when they change.
+- A set's files are read again only when they change, not every few seconds.
+- The browsed folder and selected set are kept per browser, not shared by every user.
+- Sun holography defaults to 160 MHz, clear of the milsat band.
+
+### Fixed
+
+- Station sensitivity results (`*_sensitivity.hkl`) can be read back: DataFrames were pickled, which `hkl.load`
+  refuses to read, so they are now stored as column names plus a float array. Files written before this need
+  `--steps sens` rerun.
+
+## [0.7.0] - 2026-12-09
+
+### Added
+
+- Delay comparison of picked calibration runs, fitting any missing delay fits first, and batched over every
+  calibration run of each set.
+- `--delete-images` for station sensitivity, to drop the large HDF5 images.
+- HEALPix EEPs as `--beam` choices, and several EEP folders can be read.
+- UTC and LST start in the Sun holography report.
+
+### Fixed
+
+- The Sun holography card opens the run that exists instead of saying *Not run from the UI yet*.
+- astropy no longer re-downloads the IERS-A table on every run.
+
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- Run several jobs at once, and a Job history page: every finished job in a filterable grid, with logs in a dialog.
+  Every page is linked from the header, and job logs moved to Job history.
+- Resume of calibration runs after a UI restart; batch runs redo runs that did not finish.
+- Delay fit split from its comparison, with *Fit new* and *Refit all*.
+- `--min-baseline` StefCal cut (15 m by default for Sun-only calibrations); `holo_suncal` 6 m baseline cut and
+  `--eep` correction, with EEP holography runs shown in the UI.
+- Sun-ext calibration, and a move to ska-ost-low-uv 0.7.0.
+- Tags on sets, and search of the folder list and tables.
+- Timesteps per set; the report stays in view beside a long task list.
+- Folder list grouped into collapsible date sections; a download button on each row of a set's Files table; a cal
+  file's contents in a modal, with download buttons.
+- `--reuse-cal` in the Calibration options.
+- Real-sweep test fixture script and an end-to-end test.
+
+### Changed
+
+- The report UI is split into a page template and reusable parts, in `reports/ui/`.
+- The report channel is picked by frequency, not index.
+- Zero-filled sweep channels are flagged in the cal and sensitivity analysis.
+- Report options are checked before queueing.
+- The `reports` extra is folded into the main dependencies.
 
 ### Fixed
 
 - Resume checkpoints repeating the first channel across the band.
-- Clear errors for cal files with repeated channel frequencies, and for missing EB paths.
-- Channels with no MCCS EEP within 3 MHz are flagged instead of failing the run.
+- Clear error for cal files with repeated channel frequencies.
+- Folder rows overlapping; tags and single-run folders; a slow UI.
+- A hidden `--min-baseline` is ignored; the workbook shows as loading.
+
+## [0.5.0] - 2026-11-30
+
+### Added
+
+- Batch runs across sets, with per-run memory monitoring, and more sets visible at once in the batch dialog.
+- Diagnose report that checks every antenna for faults, with holography suspects marked by hollow, labelled markers.
+- Calibration browser: a table view of the folder's sets, sets whose files are no longer on disk flagged, delete sets,
+  and a loading overlay while the grid loads.
+- One Queue menu in the header; the browser page renamed *Calibration browser*.
+- `ska-low-mccs-calibration` from its `dev-combined` branch; the reports' direct dependencies and a pytest dev group
+  declared.
+- 1×2 or 2×2 station plot grids for fewer than 5 stations.
+
+### Changed
+
+- Set IDs are derived from the UTC date and LST, so they stay stable, and set folders are named `set_<date>_<LST>`,
+  placed by their UVX files.
+- Station ID is taken from the first readable correlation file.
+- Only `correlation*.hdf5` files in an EB are converted.
+- Python 3.12 is required for reports.
+
+### Fixed
+
 - Reports carry on when a plot or a station fails on bad data.
-- Report file links work under a proxy prefix, e.g. JupyterHub.
-- astropy no longer re-downloads the IERS-A table on every run.
+- The EB path that is missing is named, instead of *list index out of range*.
+- *Update database* never queueing again; the import name refreshes when the source set changes.
+- Options hidden for the cal model are no longer passed by the report UI.
+- Set names running under the report icons in the folder panel.
+
+## [0.4.0] - 2026-11-23
+
+### Added
+
+- MCCS station calibration (`ska-low-mccs-calibration`) as a report, with calibration import and station selection.
+- Calibration sets page in the report UI, with lossy conversion as an explicit switch.
+- Move-to-top and run-now for the queues.
+- Phase fit offset can be pinned to 0; `--n-expected` accepts a comma-separated list.
+
+### Fixed
+
+- Channels with no MCCS EEP within 3 MHz are flagged instead of failing the run.
+- Sets page timeout; openpyxl and pandas are imported eagerly, to avoid a thread import race.
+
+## [0.3.0] - 2026-11-05
+
+Renamed from mccs-spider-search to mccs-data-qa on 2026-10-26, with the report scripts moved in from
+ska-ost-low-uv.
+
+### Added
+
+- Report UI (`mccs-report-ui`), built on NiceGUI: task cards per report and Item, Log, Report and Files tabs for each
+  run. Reports: StefCal calibration, delay fit, Sun holography and station sensitivity.
+- `organize_sweeps` to file loose sweeps into set folders, and `compress_reports` to tar a set's reports without large
+  data files.
+- SKAO-SYS_REQ-2135 A/T requirement on sensitivity plots, with legends below the axes.
+- NSIDE as a selectable option in the calibration and sensitivity report tasks.
+
+### Fixed
+
+- Report file links work under a proxy prefix, e.g. JupyterHub, and the inline view uses page-relative URLs.
+
+## [0.2.0] - 2026-10-06
+
+### Added
+
+- `mccs-convert-set`: convert a calibration set to UVX by Set ID, handling the `correlator_data` subdirectory and
+  writing `calibration_set.yaml` (set details, file list, args) to the set folder. (A notebook to browse
+  `calibration_sets.xlsx` with interactive filters followed on 2026-10-16.)
+
+### Changed
+
+- Sweep QA accepts the daytime file counts (321, 298 and 362).
+
+## [0.1.0] - 2026-10-05
+
+First packaged version (as mccs-spider-search): `pyproject.toml`, CLI flags and a hardened spider.
+
+### Added
+
+- `mccs-spider`: pb-id and error columns, and CLI flags.
+- `mccs-analyse`: the calibration sets workbook, with UTC, Perth local time and day/night columns.
 
 ## Before 0.1.0 (mccs-spider-search), 2024-11 to 2026-10
 
-- `mccs-spider`: search the MCCS HDF5 metadata into a CSV database, with pb-id and error columns and support for the
-  AA1 EB IDs.
-- `mccs-analyse`: the calibration sets workbook, with UTC, Perth local time and day/night columns, and sweep QA that
-  accepts the daytime file counts.
+- `mccs-spider`: search the MCCS HDF5 metadata into a CSV database, with support for integer station IDs and, from
+  2026-09, the AA1 EB IDs.
 - A Panel search app (`app.py`) and notebooks to browse the database.
