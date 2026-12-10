@@ -40,6 +40,7 @@ from mccs_data_qa.reports.report import (
     parse_flag_freqs,
     read_station,
 )
+from mccs_data_qa.reports.resources import WORKER_RAM_GIB, limit_workers
 from mccs_data_qa.reports.run_stefcal import write_summary
 
 from ska_ost_low_uv.io import read_cal, write_cal
@@ -235,6 +236,8 @@ def holo_suncal(
     # Kept out of the run folder, whose *.cal files are read as the station cals
     (rundir / 'delay').mkdir(exist_ok=True)
 
+    # Holography runs on the CPU, so the workers keep off the GPU
+    n_jobs = limit_workers(n_jobs, len(files), gpu_gib=None, ram_gib=WORKER_RAM_GIB)
     tasks = [task(_holo_sweep)(fn, str(rundir), reuse_cal, ignore_static_flags, flag_freqs, eep) for fn in files]
     cal_paths = run_in_parallel(tasks, n_workers=n_jobs, verbose=True)
     results = run_delay_fits(cal_paths, rundir / 'delay', flag_freqs, ref_ant, min_coherence, sigma_thr, zero_phase0)
@@ -272,7 +275,12 @@ def build_parser() -> argparse.ArgumentParser:
     """Command-line argument parser."""
     p = input_parser(__doc__, outdir='calibration')
     io = p.add_argument_group('input and output')
-    io.add_argument('--n-jobs', type=int, default=4, help='Stations calibrated in parallel')
+    io.add_argument(
+        '--n-jobs',
+        type=int,
+        default=4,
+        help='Stations calibrated in parallel, on the CPU; reduced to what fits in host memory (~4 GB each)',
+    )
     io.add_argument(
         '--reuse-cal',
         action='store_true',

@@ -50,6 +50,7 @@ from mccs_data_qa.reports.report import (
     write_redirect,
     write_report,
 )
+from mccs_data_qa.reports.resources import WORKER_RAM_GIB, limit_workers, sky_model_gpu_gib
 
 from ska_ost_low_uv import show_version
 from ska_ost_low_uv.io import read_cal, write_cal
@@ -345,7 +346,10 @@ def run_stefcal(
     outdir_path = Path(outdir) / cal_variant(cal_model, leakage, beam, sky_model, nside, mccs_eep, min_baseline)
     outdir_path.mkdir(parents=True, exist_ok=True)
 
-    # Each station is independent; a worker holds one station in memory
+    # Each station is independent; a worker holds one station in memory, and its own GPU memory pool. The MCCS
+    # solver runs on the CPU
+    gpu_gib = None if cal_model in MCCS_CAL else sky_model_gpu_gib(nside, eep=beam.startswith('eep-'))
+    n_jobs = limit_workers(n_jobs, len(files), gpu_gib=gpu_gib, ram_gib=WORKER_RAM_GIB)
     tasks = [
         task(_calibrate_sweep)(
             fn,
@@ -558,7 +562,11 @@ def build_parser() -> argparse.ArgumentParser:
     """Command-line argument parser."""
     parser = base_parser(__doc__, outdir='calibration', sigma_thr=DEFAULT_SIGMA_THR, mccs=True)
     parser.add_argument(
-        '--n-jobs', type=int, default=4, help='Stations calibrated in parallel (~3 GB RAM each)'
+        '--n-jobs',
+        type=int,
+        default=4,
+        help='Stations calibrated in parallel; reduced to what fits in free GPU and host memory (per station: '
+        '~4 GB RAM, and ~2 GB GPU at NSIDE 128 or ~6 GB at 256, more with EEPs; MCCS models use no GPU)',
     )
     parser.add_argument(
         '--nside',

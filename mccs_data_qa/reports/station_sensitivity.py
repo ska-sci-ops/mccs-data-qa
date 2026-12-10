@@ -56,6 +56,7 @@ from mccs_data_qa.reports.report import (
     write_report,
     zero_filled_channels,
 )
+from mccs_data_qa.reports.resources import GPU_RESERVE_GIB, limit_workers, sky_model_gpu_gib
 from tqdm import tqdm
 
 from ska_ost_low_uv import show_version
@@ -1149,6 +1150,18 @@ def run_html(flist: list, stations: list, outdir: str, args: argparse.Namespace,
     logger.info(f'[html] wrote {index_fn}')
 
 
+def worker_gpu_gib(nside: int) -> float:
+    """jax GPU pool one station worker needs (GiB) at this NSIDE: GSM simulation and imaging with the AEP."""
+    return sky_model_gpu_gib(nside)
+
+
+def worker_ram_gib(nside: int, n_chan: int) -> float:
+    """Peak host memory of one station worker (GiB): the image step's t0, t1 and difference cubes, one more
+    while a cube is assembled, and ~3 GiB for the sweep and sky model. A cube is float32 with a bool mask."""
+    cube = n_chan * hp.nside2npix(nside) * 4 * 5 / 2**30
+    return 4 * cube + 3
+
+
 def process_station(fname: str, key: str, args: argparse.Namespace, first: bool):
     """Run the per-station steps (image, check, sens) on one sweep file.
 
@@ -1192,7 +1205,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help='Stations to exclude, e.g. --flag s8-1 s9-2',
     )
-    p.add_argument('--n-jobs', type=int, default=4, help='Stations processed in parallel (~3 GB RAM each)')
+    p.add_argument(
+        '--n-jobs',
+        type=int,
+        default=4,
+        help='Stations processed in parallel; reduced to what fits in free GPU and host memory '
+        '(per station: ~2 GB GPU and ~9 GB RAM at NSIDE 128, ~6 GB GPU and ~26 GB RAM at NSIDE 256)',
+    )
+    p.add_argument(
+        '--gpu-reserve-gb',
+        type=float,
+        default=GPU_RESERVE_GIB,
+        help='GPU memory (GiB) to leave free for the display and other jobs when choosing how many stations '
+        'to run in parallel',
+    )
     p.add_argument(
         '--delete-images',
         action='store_true',
@@ -1271,12 +1297,21 @@ def main():
     logger.info(f'Using {len(flist)} stations: {stations}')
 
     if per_station:
-        # Each station is independent; a worker holds one station in memory (~3 GB peak)
+        # Each station is independent, in its own worker with its own GPU memory pool. Size the run to the
+        # free GPU and host memory before any worker starts jax
+        n_chan = max(uvx.data.sizes['frequency'] for uvx in uvxs)
+        n_jobs = limit_workers(
+            args.n_jobs,
+            len(stations),
+            gpu_gib=worker_gpu_gib(args.nside),
+            ram_gib=worker_ram_gib(args.nside, n_chan),
+            gpu_reserve_gib=args.gpu_reserve_gb,
+        )
         tasks = [
             task(process_station)(f, s, args, i == 0)
             for i, (f, s) in enumerate(zip(flist, stations, strict=True))
         ]
-        run_in_parallel(tasks, n_workers=args.n_jobs, verbose=True)
+        run_in_parallel(tasks, n_workers=n_jobs, verbose=True)
 
     if 'plot' in args.steps:
         run_plot(

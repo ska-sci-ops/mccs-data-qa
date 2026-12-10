@@ -45,6 +45,7 @@ from mccs_data_qa.reports.report import (
     table,
     write_report,
 )
+from mccs_data_qa.reports.resources import WORKER_RAM_GIB, limit_workers, sky_model_gpu_gib
 from scipy.stats import median_abs_deviation
 
 from ska_ost_low_uv import show_version
@@ -53,7 +54,7 @@ from ska_ost_low_uv.parallelize import run_in_parallel, task
 from ska_ost_low_uv.postx import ApertureArray
 from ska_ost_low_uv.postx.aeps.eep_models import load_eep_jones
 from ska_ost_low_uv.postx.calibration.simple_cal import _build_apparent_vis_model, simple_stefcal_4pol
-from ska_ost_low_uv.postx.calibration.vecmat import _pol4_to_jones
+from ska_ost_low_uv.datamodel.cal import _pol4_to_jones
 from ska_ost_low_uv.postx.simulation import _sim_utils, gsm_sim
 from ska_ost_low_uv.postx.sky_model import RadioSource
 
@@ -403,6 +404,9 @@ def compare_beams(
     if reuse_results and (out / 'results.json').exists():
         results = json.loads((out / 'results.json').read_text())
     else:
+        # Sky models at the default NSIDE 128, in each worker's own GPU memory pool
+        eep = any(b.startswith('eep-') for b in beams)
+        n_jobs = limit_workers(n_jobs, len(files), gpu_gib=sky_model_gpu_gib(eep=eep), ram_gib=WORKER_RAM_GIB)
         tasks = [
             task(_compare_station)(
                 fn,
@@ -499,7 +503,13 @@ def build_parser():
     parser.add_argument(
         '--delaydir', default='', help='delay_fit_report.py output (default <datadir>/reports/delay_fit)'
     )
-    parser.add_argument('--n-jobs', type=int, default=3, help='Stations compared in parallel')
+    parser.add_argument(
+        '--n-jobs',
+        type=int,
+        default=3,
+        help='Stations compared in parallel; reduced to what fits in free GPU and host memory '
+        '(per station: ~2 GB GPU with the AEP, ~3.5 GB with EEPs, ~4 GB RAM)',
+    )
     parser.add_argument(
         '--reuse-results', action='store_true', help='Rebuild the page from results.json in the output folder'
     )
