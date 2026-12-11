@@ -198,6 +198,22 @@ def search_table(columns: list[dict], rows: list[dict]):
     return ui.table(columns=columns, rows=rows).props('dense flat').classes('w-full').bind_filter_from(box, 'value')
 
 
+def in_page(handler: Callable) -> Callable:
+    """Run an async click handler in the page's layout instead of the clicked button's slot.
+
+    A button inside a refreshable list (a row of runs, say) is deleted when the list is rebuilt, which a timer can
+    do while the handler awaits a dialog or a file operation. ui.notify() or a dialog made after that would then
+    raise "The parent element this slot belongs to has been deleted". The page layout outlives any such rebuild.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(*args, **kwargs):
+        with ui.context.client.layout:
+            return await handler(*args, **kwargs)
+
+    return wrapper
+
+
 async def confirm(
     title: str,
     ok: str,

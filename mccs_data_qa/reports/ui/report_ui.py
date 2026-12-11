@@ -101,6 +101,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     QueueView,
     about_dialog,
     confirm,
+    in_page,
     load_max_jobs,
     mark_color,
     mark_row,
@@ -600,6 +601,7 @@ class CalibrationPage(ReportPage):
                     'flat dense size=sm'
                 ).tooltip(in_use or 'Delete this run and its delay fits').set_enabled(not in_use)
 
+    @in_page
     async def import_dialog(self, s: Path):
         """Ask for a calibration run of another set, then copy it into this set."""
         sets = await run.io_bound(importable_sets, s)
@@ -653,6 +655,7 @@ class CalibrationPage(ReportPage):
             ui.notify(f'Imported {run_label(src)} as {run_label(dest)}')
             self.paint_folder()
 
+    @in_page
     async def confirm_delete(self, d: Path):
         """Ask, then delete a calibration run and its delay fits."""
         s = set_of(d)
@@ -671,6 +674,7 @@ class CalibrationPage(ReportPage):
         ui.notify(f'Deleted {run_label(d)}')
         self.paint_folder()
 
+    @in_page
     async def ask_delete_reports(self, s: Path):
         """Ask, then delete a set's reports, keeping its data, conversion log and set QA mark."""
         if why := deletable(s):
@@ -692,6 +696,7 @@ class CalibrationPage(ReportPage):
         ui.notify(f'Deleted {len(gone)} report folder{"s" * (len(gone) != 1)} of {s.name}')
         self.refresh_all()
 
+    @in_page
     async def ask_delete_set(self, s: Path):
         """Ask, with the set's name typed to confirm, then delete the whole set folder."""
         if why := deletable(s):

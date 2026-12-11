@@ -12,6 +12,12 @@ The report UI shows this file under Reviewer > About.
 - The reviewer button in the header is a settings cog with no initials; the initials are still set in its menu, next
   to About.
 
+### Fixed
+
+- Deleting a calibration run no longer raises "The parent element this slot belongs to has been deleted": the run
+  list's refresh removed the row the delete handler ran in before it could notify. Importing a run and deleting a
+  set or its reports now run the same way, in the page rather than the clicked button's row.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added
