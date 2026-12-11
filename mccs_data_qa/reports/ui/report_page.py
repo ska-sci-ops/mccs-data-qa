@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from nicegui import run, ui
+from nicegui import context, run, ui
 
 from mccs_data_qa.reports.ui.argparse_form import PARSER_ERRORS, PARSERS, Field, default_values, missing_required
 from mccs_data_qa.reports.ui.disk import WARM_EVERY, refresh_sets, warm
@@ -197,6 +197,13 @@ class ReportPage:
         """Table row of an item (called in a worker thread)."""
         raise NotImplementedError
 
+    # Items in the table can be ticked, and its Analyse button passes them to analyse_items()
+    can_analyse = False
+    analyse_tip = 'Analyse the ticked items'
+
+    async def analyse_items(self, items: list[Path]):
+        """Analyse several items ticked in the folder's item table (with can_analyse)."""
+
     # --- Hooks: tasks and runs ---------------------------------------------------------------------------------
 
     def form(self, task: Task) -> tuple[list[Field], dict]:
@@ -342,12 +349,25 @@ class ReportPage:
                     search_input(self.search_placeholder).classes('w-72').on_value_change(
                         lambda e: self.table.run_grid_method('setGridOption', 'quickFilterText', e.value or '')
                     )
+                    if self.can_analyse:
+                        self.analyse_btn = ui.button('Analyse', icon='science', on_click=self.analyse_ticked)
+                        self.analyse_btn.props('unelevated dense no-caps').tooltip(self.analyse_tip)
+                        self.analyse_btn.set_enabled(False)
                     ui.button(icon='close', on_click=self.table_dialog.close).props('flat dense round')
-                self.table = ui.aggrid(
-                    {**GRID_OPTIONS, 'columnDefs': columns, 'rowData': [], ':getRowId': 'p => p.data.folder'},
-                    auto_size_columns=False,
-                ).classes('ui-grid w-full').style('height: 70vh')
+                options = {**GRID_OPTIONS, 'columnDefs': columns, 'rowData': [], ':getRowId': 'p => p.data.folder'}
+                if self.can_analyse:
+                    # Tick boxes for Analyse; a click elsewhere on the row still opens the item
+                    options |= {
+                        'rowSelection': {'mode': 'multiRow', 'checkboxes': True, 'headerCheckbox': True,
+                                         'selectAll': 'filtered', 'enableClickSelection': False},
+                        'selectionColumnDef': {'pinned': 'left', 'width': 50},
+                    }
+                self.table = ui.aggrid(options, auto_size_columns=False).classes('ui-grid w-full').style(
+                    'height: 70vh'
+                )
                 self.table.on('cellClicked', self.open_from_table)
+                if self.can_analyse:
+                    self.table.on('selectionChanged', self.on_table_selection)
         with ui.left_drawer(value=True, bordered=True).props('width=400') as drawer:
             self.folder()
         with ui.splitter(value=34).classes('w-full ui-main') as self.splitter:
@@ -435,9 +455,12 @@ class ReportPage:
     async def refresh_folder(self):
         """Read the listed folder's items again (in a thread), then list it again, with any new items."""
         items = list(self.folder_items)
+        # Notify through the client captured now: the button that triggered this lives in the folder list, which
+        # folder.refresh() rebuilds, so ui.notify() afterwards would find its slot's parent deleted
+        client = context.client
         await run.io_bound(refresh_sets, items)
         self.folder.refresh()
-        ui.notify(f'Read {len(items)} {self.items_noun} again')
+        client.notify(f'Read {len(items)} {self.items_noun} again')
 
     async def show_table(self):
         """Open the folder's item table, its rows read fresh (slow for many items, so in a thread)."""
@@ -451,8 +474,21 @@ class ReportPage:
         self.table.options.update(rowData=rows, loading=False)
         self.table.update()
 
+    async def on_table_selection(self):
+        n = len(await self.table.get_selected_rows())
+        self.analyse_btn.set_text(f'Analyse ({n})' if n else 'Analyse')
+        self.analyse_btn.set_enabled(n > 0)
+
+    async def analyse_ticked(self):
+        rows = await self.table.get_selected_rows()
+        items = sorted((Path(r['folder']) for r in rows if r.get('folder')), key=self.sort_key)
+        if items:
+            await self.analyse_items(items)
+
     def open_from_table(self, e):
         row = e.args.get('data') or {}
+        if e.args.get('colId') == 'ag-Grid-SelectionColumn':
+            return  # A tick box: it selects, it doesn't open
         if row.get('folder'):
             self.table_dialog.close()
             self.browse(Path(row['folder']))

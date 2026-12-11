@@ -99,6 +99,12 @@ def test_gridded_eeps(tmp_path, monkeypatch):
     assert mccs_cal.mccs_cal_problem('mccs-sun', 'gridded-feko') == ''
     assert mccs_cal.eep_missing([101, 150, 199], 'gridded-feko').tolist() == [False, True, False]
 
+    # Quantised grids (hdf5_to_eep_grid.py's default codec) hold int32 maps the MCCS solver can't scale
+    with h5py.File(tmp_path / 'ska_low_feko_grid.h5', 'a') as h5:
+        del h5['grid']
+        h5['grid'] = np.zeros((2, 1, 1, 1, 1), 'int32')
+    assert 'int32' in mccs_cal.mccs_cal_problem('mccs-sun', 'gridded-feko')
+
 
 
 def test_hpx_eeps_and_several_eep_dirs(tmp_path, monkeypatch):

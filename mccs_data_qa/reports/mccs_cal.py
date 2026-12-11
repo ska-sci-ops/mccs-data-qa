@@ -60,6 +60,13 @@ def is_grid_eep(path) -> bool:
     return eep_representation(path) == 'grid'
 
 
+def float_grid(path) -> bool:
+    """Whether a gridded EEP file stores float32 maps, as the MCCS solver reads them, rather than int32 maps
+    quantised with dataset "step" (hdf5_to_eep_grid.py --codec zstd or lz4)."""
+    with h5py.File(path, 'r') as h5:
+        return h5['grid'].dtype.kind == 'f'
+
+
 def eep_files() -> list[Path]:
     """EEP .h5 files in the folders of $POSTX_EEP_DIR, by name; for a name in several folders, the first."""
     files = {}
@@ -127,7 +134,14 @@ def mccs_cal_problem(cal_model: str, mccs_eep: str = 'regular') -> str:
     kw = eep_kwargs(mccs_eep)
     if MCCS_EEPS[mccs_eep]:
         fn = os.path.join(kw['eep_path'], kw['eep_filebase'] + '.h5')
-        return '' if os.path.isfile(fn) else f'{mccs_eep}: {fn} not found.'
+        if not os.path.isfile(fn):
+            return f'{mccs_eep}: {fn} not found.'
+        if mccs_eep.startswith('gridded-') and not float_grid(fn):
+            return (
+                f'{mccs_eep}: {fn} holds quantised (int32) maps, which the MCCS solver reads as float32. '
+                'Make it with hdf5_to_eep_grid.py --codec sz3.'
+            )
+        return ''
     if not os.path.isdir(kw['eep_path']):
         return (
             f'{cal_model} needs the MCCS EEPs: set $EEP_PATH ({kw["eep_path"] or "unset"}), use a compressed '

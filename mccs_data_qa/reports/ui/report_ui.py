@@ -94,7 +94,7 @@ from mccs_data_qa.reports.ui import disk
 from mccs_data_qa.reports.ui.disk import read_json
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.jobs import QUEUES, Job, Run, ago, module_of, stop_all
-from mccs_data_qa.reports.ui.notebook_dialog import notebook_dialog
+from mccs_data_qa.reports.ui.notebook_dialog import compare_dialog, notebook_dialog
 from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, RunButton, Task
 from mccs_data_qa.reports.ui.ui_kit import (
     STATUS_COLOR,
@@ -322,6 +322,12 @@ class CalibrationPage(ReportPage):
 
     def table_columns(self) -> list[dict]:
         return folder_columns()
+
+    can_analyse = True
+    analyse_tip = 'Compare the ticked sets in a new Jupyter notebook'
+
+    async def analyse_items(self, items: list[Path]):
+        await compare_dialog(items)
 
     def table_row(self, p: Path) -> dict:
         return calsets.folder_set_row(p)

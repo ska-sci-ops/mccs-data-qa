@@ -5,6 +5,14 @@ The report UI shows this file under Reviewer > About.
 
 ## [Unreleased]
 
+### Added
+
+- Compare several sets in a notebook: tick sets in the Browse sets grid (converted sets only) or in the Reports
+  page's sets table, then click Analyse. It writes a notebook to `<notebook dir>/compare/` from a template that takes
+  `SET_DIRS` (built in: *Compare sets*, *Blank, several sets*) and opens it in JupyterLab, through the hub in
+  JupyterHub. When some ticked sets lack stations most of the others share (e.g. one sweep of other stations), the
+  dialog names them and offers to leave them out, or to keep them with the stations most sets have.
+
 ### Changed
 
 - Header order is now Reports, Browse sets, Observation log, Queue, History. *Calibration browser* is renamed *Browse

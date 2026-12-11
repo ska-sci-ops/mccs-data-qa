@@ -131,7 +131,9 @@ compressed (spherical-harmonic `.h5`) EEPs instead, set `$POSTX_EEP_DIR` to thei
 `export POSTX_EEP_DIR=/path/to/shc-eeps` holding `ska_low_harp.h5` and `ska_low_feko.h5`, and pick
 `--mccs-eep compressed-harp` or `compressed-feko` (the "mccs-eep" select in the UI; `regular` is the npz
 EEPs). Gridded `.h5` EEPs in the same folder (e.g. `ska_low_feko_grid.h5`, from ska-ost-low-uv's
-`hdf5_to_eep_grid.py`) appear as `--mccs-eep gridded-feko`. `$POSTX_EEP_DIR` also adds the `eep-harp` and
-`eep-feko` `--beam` choices (spherical-harmonic files only). The solver's
+`hdf5_to_eep_grid.py --codec sz3`) appear as `--mccs-eep gridded-feko`; the solver can't read the int32 grids
+of its default codec, and the run refuses them. `$POSTX_EEP_DIR` (several folders may be given, separated by
+`:`) also adds the `eep-harp` and `eep-feko` `--beam` choices, and `eep-feko_hpx` for a HEALPix file such as
+`ska_low_feko_hpx.h5`; HEALPix files are not `--mccs-eep` choices. The solver's
 ska-sdp-* dependencies come from the SKAO index, which `uv` picks up from `pyproject.toml`; with pip,
 add `--extra-index-url https://artefact.skao.int/repository/pypi-internal/simple`.

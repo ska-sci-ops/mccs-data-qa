@@ -10,6 +10,13 @@ papermill does, `make_notebook()` adds a cell tagged `injected-parameters` after
     STATIONS  the set's stations
     DB_DIR    the database folder (latest.csv, set_tags.json, diagnose/), or None
 
+A template whose parameters cell sets SET_DIRS instead of SET_DIR compares several sets (the Browse sets page's
+Analyse button) and gets these instead:
+
+    SET_DIRS  the set folders, in set order
+    STATIONS  the stations every one of them has
+    DB_DIR    as above
+
 A template's first markdown heading is its title, and the paragraph after it its description. The built-in
 templates are in notebook_templates/; a folder given to `templates()` adds more, or replaces those of the same name.
 The notebook is then opened in a running Jupyter server whose root holds it (`jupyter_url()`).
@@ -37,6 +44,7 @@ class Template:
     path: Path
     title: str
     description: str
+    multi: bool = False  # Takes SET_DIRS, several sets, rather than SET_DIR
 
 
 def percent_to_notebook(text: str) -> nbformat.NotebookNode:
@@ -86,22 +94,29 @@ def describe(path: Path) -> tuple[str, str]:
     return path.stem.replace('_', ' ').capitalize(), ''
 
 
-def templates(*dirs: Path) -> dict[str, Template]:
+def is_multi(path: Path) -> bool:
+    """Whether a template compares several sets: its parameters cell sets SET_DIRS."""
+    cells = read_template(path).cells
+    params = next((c for c in cells if PARAMS_TAG in c.metadata.get('tags', [])), None)
+    return params is not None and re.search(r'^SET_DIRS\s*=', params.source, re.MULTILINE) is not None
+
+
+def templates(*dirs: Path, multi: bool | None = None) -> dict[str, Template]:
     """{name: Template} of the built-in templates, then those in `dirs`, a later one replacing one of the same name.
-    Files starting with '_' are skipped."""
+    Files starting with '_' are skipped. With `multi`, only the templates on several sets (True) or on one (False)."""
     found = {}
     for d in (BUILTIN, *dirs):
         for p in sorted(Path(d).expanduser().glob('*')):
             if p.suffix in ('.py', '.ipynb') and not p.name.startswith('_'):
-                found[p.stem] = Template(p.stem, p, *describe(p))
-    return found
+                found[p.stem] = Template(p.stem, p, *describe(p), multi=is_multi(p))
+    return found if multi is None else {k: t for k, t in found.items() if t.multi == multi}
 
 
 def inject_parameters(nb: nbformat.NotebookNode, params: dict) -> nbformat.NotebookNode:
     """Add a cell tagged injected-parameters setting `params`, after the cell tagged parameters or else first,
     replacing an injected cell from an earlier run."""
     nb.cells = [c for c in nb.cells if INJECTED_TAG not in c.metadata.get('tags', [])]
-    source = '# Parameters filled in for this set\n' + '\n'.join(f'{k} = {v!r}' for k, v in params.items())
+    source = '# Parameters filled in by the report UI\n' + '\n'.join(f'{k} = {v!r}' for k, v in params.items())
     cell = nbformat.v4.new_code_cell(source)
     cell.metadata['tags'] = [INJECTED_TAG]
     at = next((i + 1 for i, c in enumerate(nb.cells) if PARAMS_TAG in c.metadata.get('tags', [])), 0)
@@ -123,6 +138,42 @@ def notebook_path(nb_dir: Path, set_name: str, template: str, run: str | None = 
         n += 1
         path = path.with_name(f'{stem}-{n}.ipynb')
     return path
+
+
+COMPARE_DIR = 'compare'  # Folder under the notebook folder of the notebooks on several sets
+
+
+def sets_label(set_ids: list[str]) -> str:
+    """A file name part naming several sets: their IDs, or the first and last and how many when there are more
+    than three."""
+    ids = [slug(str(i)) for i in set_ids]
+    return '_'.join(ids) if len(ids) <= 3 else f'{ids[0]}-{ids[-1]}_{len(ids)}sets'
+
+
+@dataclass(frozen=True)
+class StationCoverage:
+    """Which stations several sets share, for the Analyse button's STATIONS."""
+
+    common: list[str]  # Stations every set has
+    most: list[str]  # Stations more than half the sets have
+    odd: list[str]  # Sets lacking one of `most`
+    rest_common: list[str]  # Stations every set but the odd ones has
+
+
+def station_coverage(stations: dict[str, list[str]]) -> StationCoverage:
+    """The stations shared by sets, from {set: [its stations]}, and the sets that lack stations most of them have
+    (e.g. one sweep of other stations among several of the same three)."""
+    from mccs_data_qa.calset import station_key
+
+    sets = list(stations)
+    every = sorted({st for v in stations.values() for st in v}, key=station_key)
+
+    def shared(names):
+        return [st for st in every if names and all(st in stations[s] for s in names)]
+
+    most = [st for st in every if 2 * sum(st in v for v in stations.values()) > len(sets)]
+    odd = [s for s in sets if any(st not in stations[s] for st in most)]
+    return StationCoverage(shared(sets), most, odd, shared([s for s in sets if s not in odd]))
 
 
 def make_notebook(template: Path, params: dict, path: Path) -> Path:

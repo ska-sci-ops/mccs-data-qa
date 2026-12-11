@@ -1084,14 +1084,14 @@ def convert_dir(setdir: Path) -> Path:
 
 
 def set_row_state(row: dict, existing: set[str]) -> dict:
-    """The parts of a set's grid row that change: action, set QA (+ tooltip), reports and tags.
+    """The parts of a set's grid row that change: action, set QA (+ tooltip), reports, tags and converted.
 
     Args:
         row (dict): Grid row, with 'folder'.
         existing (set): Names of the folders in the convert folder, so sets never converted cost no disk reads.
     """
     d = Path(row['folder']) if 'folder' in row else None
-    st = {'action': 'convert', 'qa': '', 'qa_tip': 'Not converted', 'reports': []}
+    st = {'action': 'convert', 'qa': '', 'qa_tip': 'Not converted', 'reports': [], 'converted': False}
     if d is None:
         return st
     st['tags'] = set_tags(d.name)  # Unconverted sets can be tagged too
@@ -1113,7 +1113,7 @@ def set_row_state(row: dict, existing: set[str]) -> dict:
     if disk['converted']:
         if st['action'] == 'convert':
             st['action'] = 'reconvert'
-        st |= {k: disk[k] for k in ('qa', 'qa_tip', 'reports')}
+        st |= {k: disk[k] for k in ('qa', 'qa_tip', 'reports')} | {'converted': True}
     return st
 
 
