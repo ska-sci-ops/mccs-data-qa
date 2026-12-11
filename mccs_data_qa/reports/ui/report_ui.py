@@ -90,6 +90,7 @@ from mccs_data_qa.reports.ui.calsets import (
     station_marks,
     tool_label,
 )
+from mccs_data_qa.compress_reports import EXCLUDE_EXT
 from mccs_data_qa.reports.ui import disk
 from mccs_data_qa.reports.ui.disk import read_json
 from mccs_data_qa.reports.ui import jobs
@@ -101,6 +102,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     QueueView,
     about_dialog,
     confirm,
+    download_zip,
     in_page,
     load_max_jobs,
     mark_color,
@@ -170,6 +172,7 @@ QUEUE_TIP = 'Running, queued and recently completed reports, conversions and dat
 PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
     'sets/': ('Browse sets', 'table_view', 'Browse, convert and update the calibration sets'),
+    'health/': ('Station health', 'monitor_heart', "Diagnose's antenna grades across sets: what fails, and since when"),
     'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv)'),
     'jobs/': ('History', 'history', 'Every finished job, and the logs of conversions and database updates'),
 }
@@ -498,6 +501,14 @@ class CalibrationPage(ReportPage):
             ui.button('Analyse in a notebook', icon='science', on_click=lambda: notebook_dialog(s)).props(
                 'outline no-caps'
             ).tooltip('Start a Jupyter notebook on this set, from a template')
+            b = ui.button(
+                'Download reports', icon='folder_zip',
+                on_click=lambda: download_zip(s / 'reports', f'{s.name}_reports', s.parent, EXCLUDE_EXT,
+                                              f'the reports of {s.name}'),
+            ).props('outline no-caps')
+            b.set_enabled(bool(report_paths(s)))
+            b.tooltip(f'Every report of the set as a zip: pages, plots and logs, less the data files '
+                      f'({", ".join(EXCLUDE_EXT)}). A run\'s Files tab downloads one run with its cal files.')
             ui.space()
             b = ui.button('Delete reports', icon='delete_sweep', color='orange', on_click=lambda: self.ask_delete_reports(s))
             b.props('unelevated no-caps').set_enabled(not outside and bool(report_paths(s)))
@@ -817,7 +828,7 @@ app.on_shutdown(stop_all)
 
 
 def main():
-    from mccs_data_qa.reports.ui import calibration_browser, job_history, observation_log  # noqa: F401  Register the sets/, jobs/ and observations/ pages; they import this module
+    from mccs_data_qa.reports.ui import calibration_browser, health, job_history, observation_log  # noqa: F401  Register the sets/, health/, jobs/ and observations/ pages; they import this module
 
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument(

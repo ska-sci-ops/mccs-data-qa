@@ -33,6 +33,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     QueueView,
     brand,
     confirm,
+    download_zip,
     matches,
     options_form,
     queue_menu,
@@ -984,6 +985,17 @@ class ReportPage:
     @ui.refreshable_method
     def files(self):
         r = self.view['run']
+        if r and r.dir.is_dir():
+            from mccs_data_qa.compress_reports import RUN_EXCLUDE_EXT
+
+            item = self.item_of(r.dir)
+            name = f'{item.name}_{self.run_name(r.dir).replace("/", "_")}'
+            ui.button(
+                'Download run', icon='folder_zip',
+                on_click=lambda: download_zip(r.dir, name, item.parent, RUN_EXCLUDE_EXT, self.run_name(r.dir)),
+            ).props('flat dense no-caps').tooltip(
+                f'Every file below as a zip, less the large data files ({", ".join(RUN_EXCLUDE_EXT)})'
+            )
         for p in sorted(r.dir.rglob('*')) if r else []:
             if p.is_file():
                 ui.link(p.relative_to(r.dir).as_posix(), url(p), new_tab=True)

@@ -6,18 +6,22 @@ search boxes and tables, forms built from argparse parsers, QA-mark rows, tag ed
 log viewer that follows a run, and the Queue menu of the job queues.
 """
 
+import contextlib
 import functools
 import json
 import re
 import shlex
 import subprocess
+import tempfile
+import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import quote
 
-from nicegui import app, ui
+from nicegui import app, run, ui
 
 from mccs_data_qa.reports.ui.argparse_form import Field
 from mccs_data_qa.reports.ui.jobs import (
@@ -87,6 +91,50 @@ def url(path: Path) -> str:
     <hub>/user/<name>/proxy/<port>/, without needing the proxy to send X-Forwarded-Prefix.
     """
     return f'files{quote(path.resolve().as_posix())}?v={path.stat().st_mtime_ns}'
+
+
+DOWNLOADS = Path(tempfile.gettempdir()) / 'mccs-report-ui-downloads'  # Zips made for download, kept an hour
+DOWNLOAD_KEEP_S = 3600
+
+
+def _write_zip(src: Path, name: str, arc_root: Path, exclude: tuple[str, ...]) -> tuple[Path, int]:
+    """Zip src to a fresh file under DOWNLOADS, removing zips older than DOWNLOAD_KEEP_S; (zip, files in it)."""
+    from mccs_data_qa.compress_reports import zip_folder
+
+    DOWNLOADS.mkdir(exist_ok=True)
+    for old in DOWNLOADS.glob('*/*.zip'):
+        if time.time() - old.stat().st_mtime > DOWNLOAD_KEEP_S:
+            old.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # Another UI's zip, or a file left beside it
+                old.parent.rmdir()
+    out = DOWNLOADS / uuid.uuid4().hex / f'{name}.zip'
+    out.parent.mkdir()
+    return out, zip_folder(src, out, arc_root, exclude)
+
+
+async def download_zip(src: Path, name: str, arc_root: Path, exclude: tuple[str, ...], what: str):
+    """Zip a folder in a worker thread, outside the set's folders, and send it to the browser as <name>.zip.
+
+    Args:
+        src: Folder to zip.
+        name: Download file name, without .zip.
+        arc_root: Paths in the zip are relative to this, e.g. the set's parent, so it unzips into <set>/reports/.
+        exclude: File endings left out (see compress_reports).
+        what: What is zipped, for the notices, e.g. 'the reports of set_2026-12-11_164'.
+    """
+    # In the page's layout: the button's own slot may be rebuilt while the zip is written (see in_page())
+    with ui.context.client.layout:
+        ui.notify(f'Zipping {what}…')
+        try:
+            out, n = await run.io_bound(_write_zip, src, name, arc_root, exclude)
+        except OSError as err:
+            ui.notify(f'Not zipped: {err}', type='negative')
+            return
+        if not n:
+            ui.notify(f'Nothing to download in {what}', type='warning')
+            return
+        ui.download.file(out, out.name, 'application/zip')
+        ui.notify(f'{out.name}: {n} files, {out.stat().st_size / 1e6:.1f} MB')
 
 
 def brand(title: str):

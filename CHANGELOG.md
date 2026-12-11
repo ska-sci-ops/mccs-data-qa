@@ -7,6 +7,25 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
+- Station health page (`health/`, in the header after Browse sets): Diagnose's per-antenna grades across every set in
+  `<db>/diagnose/antennas/`.
+  - *Failing now* lists the antenna-pols failing in each station's newest set, as new, persistent (with the date they
+    started failing and for how many sets) or failing in the only set that graded them, plus those that recovered.
+    It has search, filters and CSV download.
+  - A heatmap of one station and pol shows its antennas against its sets, coloured by worst grade.
+  - Clicking an antenna shows its history: a measured value against time, and each set's grades. A row opens that
+    set's Diagnose report.
+  - The tables are read by `mccs_data_qa.health`, which also works in notebooks.
+- Beam comparison card (`compare_beams`), which checks whether per-antenna EEPs calibrate the stations better than
+  the AEP. It writes to `reports/beam_comparison/`.
+- The Observation log has a Set column, from `calibration_sets.xlsx`. Click it to open the set on the Reports page if
+  it is converted, else on Browse sets, filtered to it.
+- Download reports as a zip:
+  - *Download reports* on the Set tab: every report of the set, without the data files (`.h5`, `.hkl`, `.cal`,
+    `.uvx`), as `compress_reports` leaves them out.
+  - *Download run* on the Files tab: one run, keeping its cal files.
+  - The zips go to a temporary folder, never into the set, and are deleted after an hour.
+
 - Compare several sets in a notebook: tick sets in the Browse sets grid (converted sets only) or in the Reports
   page's sets table, then click Analyse. It writes a notebook to `<notebook dir>/compare/` from a template that takes
   `SET_DIRS` (built in: *Compare sets*, *Blank, several sets*) and opens it in JupyterLab, through the hub in

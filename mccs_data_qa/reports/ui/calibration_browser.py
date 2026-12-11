@@ -69,6 +69,7 @@ async def sets_page():
     # Filled by reload_if_new() once the page is sent: reading the workbook can outlast the page's 3 s response_timeout
     rows, details, by_id = [], {}, {}
     view = {'set': None, 'mtime': None, 'picked': []}  # picked: the ticked rows
+    want = nav().pop('browse_set', None)  # A set to show, from the Observation log's Set column
     if CONVERT not in PARSERS:
         load_parser(CONVERT)
     browser = app.storage.browser['id']  # Each browser has its own options
@@ -302,7 +303,8 @@ async def sets_page():
                 ui.run_javascript(f'reportUI.single = {json.dumps(e.value)}')
                 grid.run_grid_method('onFilterChanged')
 
-            ui.switch('Show single-station sweeps', on_change=show_single).props('dense').tooltip(
+            single = ui.switch('Show single-station sweeps', on_change=show_single)
+            single.props('dense').tooltip(
                 'Show only sweeps no other station took at the same time. They convert to run_<date>_<LST> folders.'
             )
             ui.space()
@@ -374,3 +376,8 @@ async def sets_page():
     ui.timer(5.0, reload_if_new)
     await ui.context.client.connected()
     await reload_if_new()
+    if want in by_id:  # Search for it, in the sets or the single-station runs, and show it below
+        single.set_value(by_id[want].get('n_obs') == 1)
+        search.set_value(str(want))
+        view['set'] = want
+        selected.refresh()

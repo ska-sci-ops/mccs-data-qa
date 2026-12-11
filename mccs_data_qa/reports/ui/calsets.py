@@ -59,6 +59,7 @@ SCRIPTS = {
     'holo_suncal': 'holo_suncal',
     'sensitivity': 'station_sensitivity',
     'diagnose': 'diagnose',
+    'beam_comparison': 'compare_beams',
 }
 CALIBRATION = ('calibration', 'holo_suncal')  # Write a calibration run folder in reports/calibration/
 # Lists, not tuples, where custom_tasks.register() adds custom tasks
@@ -93,6 +94,12 @@ INFO = {
         'troubleshoot',
         'Diagnose',
         'Checks every antenna for faults and lists the suspects; a calibration run adds delay checks.',
+    ),
+    'beam_comparison': (
+        'settings_input_antenna',
+        'Beam comparison',
+        'Whether per-antenna EEPs calibrate the stations better than the AEP; uses calibration runs and delay fits '
+        'of both beams if there are any.',
     ),
 }
 SET_ARGS = ('datadir', 'eb', 'outdir', 'caldir', 'delay_caldir', 'fitdir', 'db')  # Filled in from the selected set
