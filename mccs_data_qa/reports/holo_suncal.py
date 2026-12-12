@@ -201,7 +201,7 @@ def holo_suncal(
     reuse_cal: bool = False,
     ignore_static_flags: bool = False,
     flag_freqs: list | None = None,
-    ref_ant: int | str | None = 'auto',
+    ref_ant: int | str | None = 'mean',
     min_coherence: float = 0.5,
     sigma_thr: float = 5,
     zero_phase0: bool = False,
@@ -220,7 +220,7 @@ def holo_suncal(
         reuse_cal (bool): Keep existing `{station}.cal` files in the run folder instead of recalibrating.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX files.
         flag_freqs (list): (start, stop) Quantity frequency ranges to flag, e.g. known RFI bands.
-        ref_ant (int, str, or None): Reference antenna for the delay fits.
+        ref_ant (int, str, or None): Phase reference for the delay fits, see `fit_station_delays()`.
         min_coherence (float): Flag antennas with delay fit coherence below this.
         sigma_thr (float): Delay fit antenna and channel outlier threshold.
         zero_phase0 (bool): Pin the delay fit phase offsets to 0 at 0 Hz.

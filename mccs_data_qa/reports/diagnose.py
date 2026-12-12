@@ -44,7 +44,15 @@ import numpy as np
 import pandas as pd
 import pylab as plt
 from loguru import logger
-from mccs_data_qa.reports.delay_fit_report import _plot_delays, add_fit_args, check_channels, parse_ref_ant, pin_phase0
+from mccs_data_qa.reports.delay_fit_report import (
+    MEAN_REF,
+    _plot_delays,
+    add_fit_args,
+    check_channels,
+    fit_station_delays,
+    parse_ref_ant,
+    pin_phase0,
+)
 from mccs_data_qa.reports.holo_suncal import DEFAULT_FREQ_MHZ, MIN_SUN_ALT, aperture_phase_range
 from mccs_data_qa.reports.report import (
     args_table,
@@ -66,7 +74,6 @@ from mccs_data_qa.reports.report import (
 from ska_ost_low_uv import show_version
 from ska_ost_low_uv.io import read_cal
 from ska_ost_low_uv.postx import ApertureArray
-from ska_ost_low_uv.postx.calibration.delay_fit import fit_delays
 from ska_ost_low_uv.postx.calibration.flagging import _resolve_channel_flags, antenna_correlation, flag_channels
 
 # Absolute limits an antenna must also pass, beyond --sigma-thr robust sigma, to fail. Real stations vary
@@ -562,7 +569,7 @@ def check_cal(cal, name, ants, ant_flags, thr, lim, fit_kwargs, zero_phase0, fla
 
     check_channels(cal, name)
     flags = _resolve_channel_flags(cal.gains.frequency.values * u.Hz, flag_freqs)
-    fit = fit_delays(cal, flags, **fit_kwargs)
+    fit = fit_station_delays(cal, flags, **fit_kwargs)
     if zero_phase0:
         fit = pin_phase0(fit, cal.gains.frequency.values.astype('float64'), fit_kwargs['min_coherence'])
     delay_finding = 'delay_holo' if 'holo' in str(cal.method).lower() else 'delay'
@@ -773,7 +780,7 @@ def diagnose(
         caldir (str): Calibration run folder of `{station}.cal` files, or None to skip the cal check.
         sigma_thr (float): Robust outlier threshold, in sigma.
         limits (dict): Absolute limits, overriding those in `LIMITS`.
-        fit_kwargs (dict): `fit_delays()` options: ref_ant, min_coherence and sigma_thr.
+        fit_kwargs (dict): `fit_station_delays()` options: ref_ant, min_coherence and sigma_thr.
         zero_phase0 (bool): Pin the delay fit phase offsets to 0, see `pin_phase0()`.
         flag_freqs (list): (start, stop) Quantity ranges left out of the bandpass and delay fits.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX files.
@@ -787,7 +794,7 @@ def diagnose(
     plotdir = out / 'plots'
     plotdir.mkdir(parents=True, exist_ok=True)
     lim = LIMITS | (limits or {})
-    fit_kwargs = {'ref_ant': 'auto', 'min_coherence': 0.5, 'sigma_thr': sigma_thr} | (fit_kwargs or {})
+    fit_kwargs = {'ref_ant': MEAN_REF, 'min_coherence': 0.5, 'sigma_thr': sigma_thr} | (fit_kwargs or {})
     all_issues, metas, failed, matrices = [], {}, {}, {}
     plots = {k: {} for k in CHECKS}
     notes = {k: [] for k in CHECKS}

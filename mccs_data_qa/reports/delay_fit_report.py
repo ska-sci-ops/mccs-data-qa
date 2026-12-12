@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import dataclasses
 import glob
 import inspect
 import json
@@ -45,6 +46,9 @@ from ska_ost_low_uv.postx.calibration.delay_fit import LIGHT_SPEED, delay_cal, f
 from ska_ost_low_uv.postx.calibration.flagging import _resolve_channel_flags
 
 POLS = ('X', 'Y')
+# --ref-ant value for the station-mean reference, and the 'ref_ant' label it gives the fit
+MEAN_REF = 'mean'
+MEAN_REF_LABEL = 'station mean'
 _FIT_PARAMS = inspect.signature(fit_delays).parameters
 DEFAULT_MIN_COHERENCE = _FIT_PARAMS['min_coherence'].default
 DEFAULT_SIGMA_THR = _FIT_PARAMS['sigma_thr'].default
@@ -73,6 +77,65 @@ def check_channels(cal, name: str) -> None:
             f'{name}: {f.size} channels but only {n} distinct frequencies, so no delay can be fitted. '
             'Likely made by the old resume bug: calibrate this set again (run_stefcal --reuse-cal redoes bad cals).'
         )
+
+
+def _rereference(cal, ref: np.ndarray):
+    """Copy of `cal` with the X and Y gains of every antenna multiplied by conj(ref) / |ref|; ref is (N_freq, 2).
+
+    Channels where |ref| = 0 get zero gains, which `fit_delays()` leaves out.
+    """
+    p_idx = [0, 3] if cal.gains.sizes['polarization'] == 4 else [0, 1]
+    g = cal.gains.values.copy()
+    mag = np.abs(ref)
+    rot = np.where(mag > 0, np.conj(ref) / np.where(mag > 0, mag, 1), 0)
+    g[..., p_idx] = g[..., p_idx] * rot[:, None, :]
+    return dataclasses.replace(cal, gains=cal.gains.copy(data=g))
+
+
+def fit_station_delays(cal, channel_flags: np.ndarray | None = None, ref_ant: int | str | None = MEAN_REF, **kwargs):
+    """`fit_delays()`, with `ref_ant` also taking 'mean': phases relative to the station mean, not one antenna.
+
+    stefcal leaves each channel with an arbitrary common phase, so a phase reference is needed. With one
+    reference antenna, that antenna's own departure from a delay line appears, negated, in the residual of
+    every other antenna (the stripes common to all rows of the Residuals plot), and adds its variance to
+    every antenna's residual rms. The station-mean reference avoids this:
+
+    1. Divide every antenna by the unit-phasor sum over unflagged antennas, per channel and pol, and fit.
+    2. Divide again by the residual phase common to the well-fitted antennas (the phase of their residual
+       phasor sum), less its own constant and slope so the delays keep the frame of step 1, and refit.
+
+    Step 2 matters when the delays spread over many turns of phase, where the phase of the plain mean
+    isn't a straight line in frequency. Any other value of `ref_ant` calls `fit_delays()` unchanged.
+
+    Args:
+        cal (UVXAntennaCal): Multi-channel calibration.
+        channel_flags (np.ndarray): Bool (N_freq) channels to leave out. (default: None)
+        ref_ant (int, str, or None): 'mean', or as `fit_delays()`. (default: 'mean')
+        **kwargs: Other `fit_delays()` options.
+
+    Returns:
+        fit (dict): As `fit_delays()`, with 'ref_ant' 'station mean' for the mean reference.
+    """
+    if not (isinstance(ref_ant, str) and ref_ant.lower() == MEAN_REF):
+        return fit_delays(cal, channel_flags, ref_ant=ref_ant, **kwargs)
+    p_idx = [0, 3] if cal.gains.sizes['polarization'] == 4 else [0, 1]
+    g = cal.gains.values[..., p_idx]
+    ok = np.isfinite(g) & (g != 0) & ~cal.flags.antenna.values[None, :, None]
+    ref = np.where(ok, g / np.where(ok, np.abs(g), 1), 0).sum(axis=1)  # (N_freq, 2)
+    fit = fit_delays(_rereference(cal, ref), channel_flags, ref_ant=None, **kwargs)
+
+    f = cal.gains.frequency.values.astype('float64')
+    x = (f - f.mean()) / max(np.ptp(f), 1.0)
+    good = ~fit['flags']
+    resid = np.where(good[None] & np.isfinite(fit['resid']), np.exp(1j * np.nan_to_num(fit['resid'])), 0).sum(axis=1)
+    common = np.angle(resid)  # (N_freq, 2)
+    for p in range(2):
+        w = (np.abs(resid[:, p]) > 0) & ~fit['channel_flags']
+        if w.sum() > 2:
+            common[:, p] -= np.polyval(np.polyfit(x[w], common[w, p], 1), x)
+    fit = fit_delays(_rereference(cal, ref * np.exp(1j * common)), channel_flags, ref_ant=None, **kwargs)
+    fit['ref_ant'] = MEAN_REF_LABEL
+    return fit
 
 
 def pin_phase0(fit: dict, f: np.ndarray, min_coherence: float = DEFAULT_MIN_COHERENCE) -> dict:
@@ -133,7 +196,7 @@ def run_delay_fits(
     cal_files: list[str],
     outdir: str | Path,
     flag_freqs: list | None = None,
-    ref_ant: int | str | None = 'auto',
+    ref_ant: int | str | None = MEAN_REF,
     min_coherence: float = DEFAULT_MIN_COHERENCE,
     sigma_thr: float = DEFAULT_SIGMA_THR,
     zero_phase0: bool = False,
@@ -144,7 +207,7 @@ def run_delay_fits(
         cal_files (list): Multi-channel calibration files.
         outdir (str | Path): Output directory.
         flag_freqs (list): (start, stop) Quantity frequency ranges to leave out of the fits.
-        ref_ant (int, str, or None): Reference antenna, passed to `fit_delays()`.
+        ref_ant (int, str, or None): 'mean' (station-mean phase) or a reference antenna, see `fit_station_delays()`.
         min_coherence (float): Flag antennas with fit coherence below this.
         sigma_thr (float): Antenna and channel outlier threshold.
         zero_phase0 (bool): Pin the phase offset to 0 at 0 Hz, see `pin_phase0()`. (default: False)
@@ -159,7 +222,7 @@ def run_delay_fits(
         cal = read_cal(fn)
         check_channels(cal, fn)
         flags = _resolve_channel_flags(cal.gains.frequency.values * u.Hz, flag_freqs)
-        fit = fit_delays(cal, flags, ref_ant=ref_ant, min_coherence=min_coherence, sigma_thr=sigma_thr)
+        fit = fit_station_delays(cal, flags, ref_ant=ref_ant, min_coherence=min_coherence, sigma_thr=sigma_thr)
         if zero_phase0:
             fit = pin_phase0(fit, cal.gains.frequency.values.astype('float64'), min_coherence)
         path = Path(outdir) / f'{name}_delay.cal'
@@ -298,6 +361,16 @@ def _plot_residuals(name: str, res: dict, plotdir: Path) -> str:
     fig.savefig(plotdir / f'{stem}.png')
     plt.close(fig)
     return stem
+
+
+def _residual_caption(name: str, ref_ant: str | None) -> str:
+    """Caption of the Residuals plot: what structure common to every antenna means for this reference."""
+    cap = f'{name}: residual phase (data - fit), flagged antennas and channels blank.'
+    if ref_ant == MEAN_REF_LABEL:
+        return cap + ' Phases are relative to the station mean, so a phase common to every antenna is removed.'
+    if ref_ant:
+        return cap + f' Structure common to every antenna is the reference antenna ({ref_ant}), negated.'
+    return cap
 
 
 def _plot_delays(name: str, res: dict, positions: dict | None, plotdir: Path) -> str:
@@ -470,10 +543,7 @@ def delay_fit_report(
             lambda: figs(
                 [_plot_residuals(n, r, plotdir) for n, r in results.items()],
                 captions=[
-                    f'{n}: residual phase (data - fit), flagged antennas and channels blank. Structure common '
-                    f'to every antenna includes the reference antenna ({results[n]["fit"]["ref_ant"]}), negated.'
-                    if results[n]['fit']['ref_ant']
-                    else f'{n}: residual phase (data - fit), flagged antennas and channels blank.'
+                    _residual_caption(n, results[n]['fit']['ref_ant'])
                     for n in results
                 ],
             ),
@@ -686,7 +756,7 @@ def delay_fit_summary(
 
 
 def parse_ref_ant(s: str) -> int | str | None:
-    """'none' -> None, an integer -> antenna index, anything else -> antenna name or 'auto'."""
+    """'none' -> None, an integer -> antenna index, anything else -> antenna name, 'auto' or 'mean'."""
     if s.lower() == 'none':
         return None
     return int(s) if s.lstrip('-').isdigit() else s
@@ -697,8 +767,9 @@ def add_fit_args(p: argparse.ArgumentParser):
     g = p.add_argument_group('delay fit')
     g.add_argument(
         '--ref-ant',
-        default='auto',
-        help="Reference antenna index or name, 'auto' (antenna valid in most channels) or 'none'",
+        default=MEAN_REF,
+        help="Phase reference: 'mean' (station-mean phase, default), an antenna index or name, 'auto' (the antenna "
+        "valid in most channels) or 'none'",
     )
     g.add_argument(
         '--min-coherence',
