@@ -396,13 +396,13 @@ class ReportPage:
                     self.cancel_btn = ui.button(
                         'Cancel', icon='stop', color='negative', on_click=lambda: cancel_run(self.view['run'])
                     ).props('outline dense')
-                with ui.tabs(on_change=lambda: self.pick_options_update()).props(
+                with ui.tabs(on_change=lambda: self.on_tab_change()).props(
                     'active-color=primary indicator-color=secondary'
                 ) as self.tabs:
                     self.t_item = ui.tab(self.item_tab)
                     self.t_summary = ui.tab(self.summary_tab) if self.summary_tab else None
                     self.t_log = ui.tab('Log')
-                    self.t_report = ui.tab('Report')
+                    self.t_report = ui.tab('Reports')
                     self.t_files = ui.tab('Files')
                 with ui.tab_panels(self.tabs, value=self.t_item).classes('w-full'):
                     with ui.tab_panel(self.t_item):
@@ -992,7 +992,8 @@ class ReportPage:
         r = self.view['run']
         path = r.report() if r else None
         if path is None:
-            ui.label('No report (index.html) in this run yet.')
+            noun = self.items_noun.removesuffix('s')
+            ui.label('No report (index.html) in this run yet.' if r else f'No reports for this {noun} yet.')
             return
         if notice := self.report_notice(r):
             ui.label(notice).classes('text-xs text-orange-9')
@@ -1021,6 +1022,18 @@ class ReportPage:
         for p in sorted(r.dir.rglob('*')) if r else []:
             if p.is_file():
                 ui.link(p.relative_to(r.dir).as_posix(), url(p), new_tab=True)
+
+    def on_tab_change(self):
+        # Opening Reports with no run picked yet shows the item's first report (the calibration summary on a set
+        # that has one), rather than an empty tab
+        if self.tabs.value in (self.t_report, self.t_report.props['name']) and self.view['run'] is None:
+            if self.item is not None and (r := self.default_run(self.item)):
+                self.set_run(r)
+        self.pick_options_update()
+
+    def default_run(self, item: Path) -> Run | None:
+        """The run the Reports tab opens on when none is picked: the first of runs_of() with a report."""
+        return next((self.run_for(d) for d in self.runs_of(item) if self.has_report(d)), None)
 
     def on_summary_tab(self) -> bool:
         return self.t_summary is not None and self.tabs.value in (self.t_summary, self.summary_tab)
