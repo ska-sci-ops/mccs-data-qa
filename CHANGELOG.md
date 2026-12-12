@@ -7,6 +7,17 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
+- Imager (Set tab): an all-sky image of one station and channel that redraws as you change it. Pick the station,
+  a calibration run (or none: static flags only), the frequency (slider, typed MHz or channel steps, snapped to the
+  nearest channel), orthographic or HEALPix (Mollweide), and Stokes I, Stokes IQUV or the instrumental XX, Re XY,
+  Im XY, YY panels; Display sets the resolution, grid, colour map, a 0.5-99.5 % clip of each panel's colour scale and
+  source labels. Made with postx's `make_image`/`make_healpix` and drawn with `orthview`, `orthview_4pol`, `mollview`
+  or `mollview_4pol`; Download PNG saves it. Loaded stations and images are cached, so changing the view only
+  redraws. Back end in `mccs_data_qa.reports.ui.imager`.
+- Delete UVX (Set tab): deletes a set's UVX files, keeping its yaml, reports, calibration runs and QA marks. Reports
+  that need the data then say so until the set is converted again.
+- File sizes on the Set tab: a size column in the Files table, and how many files are on disk and their total.
+
 - Set summary (Summary tab on the Reports page, next to Set): one row per station from the reports already run:
   quicklook flags and QA marks; a calibration run's flagged antennas and channels and QA marks; a delay fit run's
   reference antenna, flagged antennas, delay spread and coherence; sensitivity A/T and SEFD (Stokes I, median over
@@ -37,8 +48,6 @@ The report UI shows this file under Reviewer > About.
   - Clicking an antenna shows its history: a measured value against time, and each set's grades. A row opens that
     set's Diagnose report.
   - The tables are read by `mccs_data_qa.health`, which also works in notebooks.
-- Beam comparison card (`compare_beams`), which checks whether per-antenna EEPs calibrate the stations better than
-  the AEP. It writes to `reports/beam_comparison/`.
 - The Observation log has a Set column, from `calibration_sets.xlsx`. Click it to open the set on the Reports page if
   it is converted, else on Browse sets, filtered to it.
 - Download reports as a zip:
@@ -55,6 +64,9 @@ The report UI shows this file under Reviewer > About.
 
 ### Changed
 
+- The Set tab's *Analyse in a notebook* button and its dialog are now *Analyse (Jupyter)*. Its buttons are, in
+  order, Imager, Analyse (Jupyter), Download reports and *Tidy*, a menu holding Delete reports, Delete UVX and Delete
+  set, least to most destructive.
 - Header: Browse sets and Observation log are in a *Browse* menu, and Station health, Trends and Coverage in a *QA*
   menu; the order is Reports, Browse, QA, Queue, History.
 - Browse sets lists only sets of several observations. The *Show single-station sweeps* switch is gone: a single

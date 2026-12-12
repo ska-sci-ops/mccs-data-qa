@@ -80,7 +80,7 @@ async def notebook_dialog(s: Path, shown: Path | None = None):
     params = await run.io_bound(parameters, s, shown)
     out = notebook_dir()
     with ui.dialog() as dialog, ui.card().classes('w-[40rem] max-w-full'):
-        ui.label('Analyse in a notebook').classes('text-h6')
+        ui.label('Analyse (Jupyter)').classes('text-h6')
         ui.label(f'A new notebook in {out / s.name}, with this set filled in.').classes('text-xs text-grey-7')
         first = 'set_overview' if 'set_overview' in found else next(iter(found), None)
         pick = ui.select({k: t.title for k, t in found.items()}, label='Template', value=first)

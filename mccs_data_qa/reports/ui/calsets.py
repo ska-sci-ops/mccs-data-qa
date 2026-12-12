@@ -59,7 +59,6 @@ SCRIPTS = {
     'holo_suncal': 'holo_suncal',
     'sensitivity': 'station_sensitivity',
     'diagnose': 'diagnose',
-    'beam_comparison': 'compare_beams',
 }
 CALIBRATION = ('calibration', 'holo_suncal')  # Write a calibration run folder in reports/calibration/
 # Lists, not tuples, where custom_tasks.register() adds custom tasks
@@ -94,12 +93,6 @@ INFO = {
         'troubleshoot',
         'Diagnose',
         'Checks every antenna for faults and lists the suspects; a calibration run adds delay checks.',
-    ),
-    'beam_comparison': (
-        'settings_input_antenna',
-        'Beam comparison',
-        'Whether per-antenna EEPs calibrate the stations better than the AEP; uses calibration runs and delay fits '
-        'of both beams if there are any.',
     ),
 }
 SET_ARGS = ('datadir', 'eb', 'outdir', 'caldir', 'delay_caldir', 'fitdir', 'db')  # Filled in from the selected set
@@ -702,6 +695,8 @@ def is_daytime(setdir: Path) -> bool | None:
 
 def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
     """Why a report can't be run or queued on a set with these form values, or '' if it can."""
+    if name in SCRIPTS and name not in FITS_CAL and uvx_deleted(setdir):  # Delay fits read cal files only
+        return 'No UVX files: convert the set again from Browse sets.'
     n = n_integrations(setdir) if name in TWO_INTEGRATIONS else None
     if n is not None and n < 2:
         return 'One integration per channel: needs two for difference images.'
@@ -973,14 +968,63 @@ def delete_reports(s: Path) -> list[Path]:
     return paths
 
 
+@set_cache
+def uvx_paths(s: Path) -> list[Path]:
+    """The set's UVX files, in its top folder: what Delete UVX removes."""
+    return sorted(s.glob('*.uvx'))
+
+
+def human_size(n: float) -> str:
+    """A size in bytes as text: kB, MB, GB or TB (powers of 1000)."""
+    for unit in ('B', 'kB', 'MB', 'GB'):
+        if n < 1000:
+            return f'{n:.0f} {unit}' if unit == 'B' else f'{n:.1f} {unit}'
+        n /= 1000
+    return f'{n:.2f} TB'
+
+
+def file_size(p: Path) -> int | None:
+    """Size of a file in bytes, or None if it isn't on disk."""
+    try:
+        return p.stat().st_size if p.is_file() else None
+    except OSError:
+        return None
+
+
+def uvx_deleted(s: Path) -> bool:
+    """Whether the set's yaml names UVX files but none are in its folder (Delete UVX, or deleted by hand)."""
+    return any(f.get('file') for f in read_set(s).get('filelist') or []) and not uvx_paths(s)
+
+
+def delete_uvx(s: Path) -> list[Path]:
+    """Delete a set's UVX files, keeping its yaml, reports, calibration runs and QA marks. Returns what was deleted.
+
+    Raises:
+        PermissionError: If `deletable()` refuses the set.
+    """
+    from mccs_data_qa.reports.ui import imager
+
+    if why := deletable(s):
+        raise PermissionError(why)
+    imager.forget(s)  # Close the Imager's open handles on these files
+    paths = uvx_paths(s)
+    for p in paths:
+        p.unlink()  # A symlink is unlinked, not followed
+    disk_changed(s)
+    return paths
+
+
 def delete_set(s: Path):
     """Delete a whole set folder: its data, calibration_set.yaml, reports and QA marks.
 
     Raises:
         PermissionError: If `deletable()` refuses the set.
     """
+    from mccs_data_qa.reports.ui import imager
+
     if why := deletable(s):
         raise PermissionError(why)
+    imager.forget(s)
     shutil.rmtree(s)
     disk_changed(s)
 

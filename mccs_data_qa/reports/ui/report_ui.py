@@ -68,6 +68,9 @@ from mccs_data_qa.reports.ui.calsets import (
     delete_cal_run,
     delete_reports,
     delete_set,
+    delete_uvx,
+    file_size,
+    human_size,
     folder_item,
     import_cal_run,
     importable_sets,
@@ -89,12 +92,14 @@ from mccs_data_qa.reports.ui.calsets import (
     set_tags,
     station_marks,
     tool_label,
+    uvx_paths,
 )
 from mccs_data_qa.compress_reports import EXCLUDE_EXT
 from mccs_data_qa.reports.ui import disk
 from mccs_data_qa.reports.ui.disk import read_json
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.jobs import QUEUES, Job, Run, ago, module_of, stop_all
+from mccs_data_qa.reports.ui.imager_dialog import imager_dialog
 from mccs_data_qa.reports.ui.notebook_dialog import compare_dialog, notebook_dialog
 from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, RunButton, Task
 from mccs_data_qa.reports.ui.ui_kit import (
@@ -117,7 +122,31 @@ from mccs_data_qa.reports.ui.ui_kit import (
 )
 
 HERE = Path(__file__).parent
-TITLE = 'SKA-Low UV reports'
+TITLE = 'MCCS Data QA'
+
+
+def _patch_file_response():
+    """Stop a download the browser cancels early from logging "RuntimeError: No response returned."
+
+    uvicorn says it speaks ASGI spec 2.3, so Starlette's FileResponse (behind every file route and NiceGUI's static
+    files) watches for a client disconnect while it sends; one that comes before the first byte makes it return
+    having sent nothing, which each of NiceGUI's BaseHTTPMiddlewares then raises as an error (Starlette 1.10).
+    Under spec 2.4 it just sends the file, and uvicorn drops what is sent after a disconnect.
+    """
+    if getattr(FileResponse, '_mccs_patched', False):
+        return
+    call = FileResponse.__call__
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] == 'http':
+            scope = {**scope, 'asgi': {**scope.get('asgi', {}), 'spec_version': '2.4'}}
+        await call(self, scope, receive, send)
+
+    FileResponse.__call__ = __call__
+    FileResponse._mccs_patched = True
+
+
+_patch_file_response()
 
 
 def report_theme():
@@ -135,6 +164,16 @@ def serve_file(path: str):
         raise HTTPException(404)
     # Reports are rewritten in place on a re-run, so the browser must revalidate
     return FileResponse(p, headers={'Cache-Control': 'no-cache'})
+
+
+def tidy_item(label: str, icon: str, color: str, on_click, why_not: str, caption: str):
+    """One action in the Set tab's Tidy menu: icon, label and what it keeps; disabled with `why_not` as caption."""
+    with ui.item(on_click=on_click).props('clickable' + (' disable' if why_not else '')):
+        with ui.item_section().props('avatar'):
+            ui.icon(icon, color=color)
+        with ui.item_section():
+            ui.item_label(label).classes(f'text-{color}' if not why_not else '')
+            ui.item_label(why_not or caption).props('caption')
 
 
 def job_detail(job: calsets.ReportJob) -> str:
@@ -225,14 +264,14 @@ def offer_resume():
         labels.append(f'{label} ({"running" if e["running"] else "queued"})')
 
     def resume():
+        if jobs.INTERRUPTED == entries:  # Else answered on another page meanwhile
+            jobs.clear_interrupted()
+            # Those running first, then those queued, each in the order they were
+            for e in sorted(entries, key=lambda e: not e['running']):
+                calsets.resume(e)
+            ui.notify(f'Resumed {len(entries)} job{"s" * (len(entries) != 1)}; calibrations keep what they had solved')
+        # Last: ui.notify() finds the page through the clicked button, which deleting the toast deletes
         toast.delete()
-        if jobs.INTERRUPTED != entries:  # Answered on another page meanwhile
-            return
-        jobs.clear_interrupted()
-        # Those running first, then those queued, each in the order they were
-        for e in sorted(entries, key=lambda e: not e['running']):
-            calsets.resume(e)
-        ui.notify(f'Resumed {len(entries)} job{"s" * (len(entries) != 1)}; calibrations keep what they had solved')
 
     def dismiss():
         toast.delete()
@@ -240,12 +279,18 @@ def offer_resume():
 
     n = len(entries)
     # In the page's layout, not the header it is called from, so it takes none of the header's styles
-    with ui.context.client.layout, ui.card().classes('fixed bottom-4 right-4 z-50 w-96 max-w-full shadow-lg') as toast:
+    # Capped to the screen, the job list scrolling, so a long queue keeps the buttons in view; above Quasar's header
+    # (z-index 2000), which a short window would put over its top
+    with ui.context.client.layout, ui.card().classes(
+        'fixed bottom-4 right-4 z-[2100] w-96 max-w-full max-h-[calc(100vh-2rem)] shadow-lg flex-nowrap'
+    ) as toast:
         ui.label(f'The UI restarted while {n} job{"s were" if n != 1 else " was"} running or queued').classes(
-            'text-subtitle2'
+            'text-subtitle2 shrink-0'
         )
-        ui.label('\n'.join(labels)).classes('text-xs font-mono whitespace-pre-line break-all')
-        with ui.row().classes('w-full justify-end'):
+        ui.label('\n'.join(labels)).classes(
+            'text-xs font-mono whitespace-pre-line break-all w-full min-h-0 max-h-[50vh] overflow-y-auto'
+        )
+        with ui.row().classes('w-full justify-end shrink-0'):
             ui.button('Dismiss', on_click=dismiss).props('flat no-caps').tooltip(
                 'Leave them; an interrupted calibration run can still be resumed from its row'
             )
@@ -495,10 +540,20 @@ class CalibrationPage(ReportPage):
             search_table(cols, rows)
         files = sorted(meta.get('filelist') or [], key=lambda f: station_key(str(f.get('station_id', ''))))
         if files:
-            ui.label('Files').classes('eyebrow mt-4')
+            # The yaml keeps the paths of the machine the set was converted on: look the files up here by name
+            sizes = [file_size(s / Path(str(f.get('file', ''))).name) for f in files]
+            on_disk = [n for n in sizes if n is not None]
+            total = f' · {len(on_disk)} on disk, {human_size(sum(on_disk))}' if on_disk else ' · none on disk'
+            ui.label(f'Files{total}').classes('eyebrow mt-4')
             keys = ['station_id', 'observation_id', 'status', 'file']
             cols = [{'name': k, 'label': k, 'field': k, 'align': 'left'} for k in keys]
-            rows = [{k: str(f.get(k, '')) for k in keys} for f in files]
+            cols.append({'name': 'size', 'label': 'size', 'field': 'size', 'align': 'right', 'sortable': True,
+                         ':sort': '(a, b, rowA, rowB) => rowA.bytes - rowB.bytes'})  # fmt: skip
+            rows = [
+                {**{k: str(f.get(k, '')) for k in keys}, 'size': human_size(n) if n is not None else 'not on disk',
+                 'bytes': n or 0}
+                for f, n in zip(files, sizes, strict=True)
+            ]  # fmt: skip
             cols.append({'name': 'download', 'label': '', 'field': 'file'})
             t = search_table(cols, rows)
             t.add_slot('body-cell-download', '''
@@ -512,8 +567,14 @@ class CalibrationPage(ReportPage):
         # Checked again on click and after the confirmation, as runs start and finish meanwhile
         root = STATE['root']
         outside = '' if root.resolve() in s.resolve().parents else f'Only sets inside {root} can be deleted.'
-        with ui.row().classes('w-full justify-end gap-2 mt-4'):
-            ui.button('Analyse in a notebook', icon='science', on_click=lambda: notebook_dialog(s)).props(
+        uvx = uvx_paths(s)
+        reports = bool(report_paths(s))
+        with ui.row().classes('w-full items-center justify-end gap-2 mt-4 set-actions'):
+            b = ui.button('Imager', icon='auto_awesome', on_click=lambda: imager_dialog(s))
+            b.props('outline no-caps').set_enabled(bool(uvx))
+            b.tooltip('All-sky image of one station and channel, with or without a calibration run'
+                      if uvx else 'No UVX files: convert the set again from Browse sets.')  # fmt: skip
+            ui.button('Analyse (Jupyter)', icon='science', on_click=lambda: notebook_dialog(s)).props(
                 'outline no-caps'
             ).tooltip('Start a Jupyter notebook on this set, from a template')
             b = ui.button(
@@ -521,16 +582,29 @@ class CalibrationPage(ReportPage):
                 on_click=lambda: download_zip(s / 'reports', f'{s.name}_reports', s.parent, EXCLUDE_EXT,
                                               f'the reports of {s.name}'),
             ).props('outline no-caps')
-            b.set_enabled(bool(report_paths(s)))
+            b.set_enabled(reports)
             b.tooltip(f'Every report of the set as a zip: pages, plots and logs, less the data files '
                       f'({", ".join(EXCLUDE_EXT)}). A run\'s Files tab downloads one run with its cal files.')
-            ui.space()
-            b = ui.button('Delete reports', icon='delete_sweep', color='orange', on_click=lambda: self.ask_delete_reports(s))
-            b.props('unelevated no-caps').set_enabled(not outside and bool(report_paths(s)))
-            b.tooltip(outside or 'Delete the reports, keeping the data, conversion log and set QA mark')
-            b = ui.button('Delete set', icon='delete_forever', color='negative', on_click=lambda: self.ask_delete_set(s))
-            b.props('unelevated no-caps').set_enabled(not outside)
-            b.tooltip(outside or 'Delete the whole set folder: data, reports and QA marks')
+            with ui.dropdown_button('Tidy', icon='cleaning_services', auto_close=True).props(
+                'outline no-caps menu-anchor="bottom end" menu-self="top end"'
+            ).tooltip('Delete reports, data or the whole set'):
+                # Least to most destructive, top to bottom
+                tidy_item(
+                    'Delete reports', 'delete_sweep', 'orange', lambda: self.ask_delete_reports(s),
+                    outside or ('' if reports else 'No reports to delete'),
+                    'Keeps the data, conversion log and set QA mark',
+                )
+                tidy_item(
+                    'Delete UVX', 'hide_source', 'deep-orange', lambda: self.ask_delete_uvx(s),
+                    outside or ('' if uvx else 'No UVX files to delete'),
+                    f'{len(uvx)} file{"s" * (len(uvx) != 1)}, '
+                    f'{human_size(sum(file_size(p) or 0 for p in uvx))}; keeps reports, cal runs and QA marks',
+                )
+                ui.separator()
+                tidy_item(
+                    'Delete set', 'delete_forever', 'negative', lambda: self.ask_delete_set(s), outside,
+                    'The whole folder: data, reports and QA marks',
+                )
 
     # --- The Summary tab ---
 
@@ -621,7 +695,11 @@ class CalibrationPage(ReportPage):
             ui.label('No calibration runs yet: add one.').classes('text-xs text-grey-7')
         for d, status, color, qa, label, in_use, resumable in rows:
             with ui.row().classes('w-full items-center no-wrap gap-1'):
-                ui.label(d.name).classes('text-xs font-mono grow break-all')
+                name = ui.label(d.name).classes('text-xs font-mono grow break-all')
+                # The name opens the run's report, like the Report button, once there is one
+                if calsets.has_report(d):
+                    name.classes('run-link').on('click', lambda d=d: self.show(self.run_for(d), self.t_report))
+                    name.tooltip('Open the report')
                 ui.badge(status, color=color).props('rounded')
                 if resumable:
                     r = self.run_for(d)
@@ -733,6 +811,34 @@ class CalibrationPage(ReportPage):
             return
         self.forget(lambda d: s in d.parents)
         ui.notify(f'Deleted {len(gone)} report folder{"s" * (len(gone) != 1)} of {s.name}')
+        self.refresh_all()
+
+    @in_page
+    async def ask_delete_uvx(self, s: Path):
+        """Ask, then delete a set's UVX files, keeping its yaml, reports, calibration runs and QA marks."""
+        if why := deletable(s):
+            ui.notify(f'Not deleted: {why}', type='warning')
+            return
+        paths = uvx_paths(s)
+        if not paths:
+            ui.notify(f'{s.name} has no UVX files')
+            return
+        size = human_size(sum(file_size(p) or 0 for p in paths))
+        n = len(paths)
+        if not await confirm(
+            f'Delete the UVX files of {s.name}?', 'Delete UVX', 'hide_source', color='deep-orange',
+            body=f'This permanently deletes {n} UVX file{"s" * (n != 1)} ({size}) from {s}/:',
+            mono=', '.join(p.name for p in paths), warn_color='deep-orange-9',
+            warn=f'Reports, calibration runs, {SET_YAML} and QA marks are kept. Reports and the Imager need the data, '
+            'so they can\'t run until the set is converted again from Browse sets. This cannot be undone.',
+        ):
+            return
+        try:
+            gone = await run.io_bound(delete_uvx, s)  # Checks deletable() again: a run may have started
+        except PermissionError as err:
+            ui.notify(f'Not deleted: {err}', type='warning')
+            return
+        ui.notify(f'Deleted {len(gone)} UVX file{"s" * (len(gone) != 1)} of {s.name}')
         self.refresh_all()
 
     @in_page

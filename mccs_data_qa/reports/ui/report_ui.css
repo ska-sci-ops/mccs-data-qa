@@ -15,3 +15,33 @@
 /* Sets grid: rows of sets whose observations failed */
 .ui-grid .ag-row.sets-failed { background-color: var(--sets-failed-row); }
 .ui-grid .ag-row.sets-failed.ag-row-selected { background-color: var(--skao-selected); }
+
+/* Set tab: the action row under the set's tables (Imager, Analyse, Download, Tidy) */
+.set-actions { flex-wrap: wrap; row-gap: .5rem; }
+
+/* Imager dialog (imager_dialog.py): controls on the left, the image filling the rest */
+.imager-card { max-height: 94vh; }
+.imager-body { min-height: 0; overflow: hidden; }
+.imager-controls { width: 21rem; flex: 0 0 21rem; overflow-y: auto; max-height: calc(94vh - 9rem);
+  border-right: 1px solid var(--skao-line); background: var(--skao-bg); }
+.imager-toggle { border: 1px solid var(--skao-border); border-radius: 6px; }
+.imager-toggle .q-btn { padding: 4px 6px; font-size: .78rem; line-height: 1.15; }
+.imager-display .q-item { padding-left: 0; padding-right: 0; min-height: 32px; }
+.imager-stage { min-width: 0; background: var(--skao-white); }
+.imager-frame { position: relative; display: flex; justify-content: center; align-items: flex-start;
+  min-height: 24rem; }
+.imager-plot { width: 100%; display: flex; justify-content: center; }
+.imager-plot svg { width: 100%; height: auto; max-height: calc(94vh - 11rem); }
+.imager-overlay { position: absolute; inset: 0; background: rgba(255, 255, 255, .72);
+  backdrop-filter: blur(1px); z-index: 2; }
+.imager-error { position: absolute; top: .5rem; left: .5rem; right: .5rem; z-index: 3; padding: .5rem .75rem;
+  border-radius: 6px; background: var(--skao-bad-bg); color: var(--skao-bad-text); }
+@media (max-width: 900px) {
+  .imager-body { flex-direction: column; flex-wrap: nowrap; overflow-y: auto; }
+  .imager-controls { width: 100%; flex: none; max-height: none; border-right: none;
+    border-bottom: 1px solid var(--skao-line); }
+}
+
+/* Calibration card: a run's name opens its report */
+.run-link { cursor: pointer; color: var(--q-primary); }
+.run-link:hover { text-decoration: underline; }
