@@ -4,7 +4,8 @@ Diagnose's per-set antenna tables in `<db>/diagnose/antennas/` (see mccs_data_qa
 checked:
 - Failing now: the antenna-pols failing in each station's newest set, new or persistent and since when, and those
   that recovered, for every station, with CSV download.
-- A heatmap of one station and pol: its antennas against the sets, coloured by worst grade.
+- A heatmap of one station and pol: its antennas against the sets, coloured by worst grade, between a start and an
+  end date (blank for every set).
 - One antenna-pol's history: a measured value against time, and every set's grades, with a link to the set's Diagnose
   report.
 
@@ -124,7 +125,8 @@ async def health_page():
     """Station health: antennas failing now, a station's grades across sets, and one antenna's history."""
     db = STATE['db']
     colors = grade_colors()
-    view = {'sig': None, 'df': None, 'station': None, 'pol': 'X', 'antenna': None, 'value': None}
+    view = {'sig': None, 'df': None, 'station': None, 'pol': 'X', 'antenna': None, 'value': None, 'start': None,
+            'end': None}
 
     def summary_text() -> str:
         df = view['df']
@@ -173,6 +175,16 @@ async def health_page():
         if r.get('station'):
             pick(r['station'], r['pol'], r['antenna'])
 
+    def set_range(start: str | None, end: str | None):
+        """Limit the heatmap to sets observed from start to end (yyyy-mm-dd, UTC, both included)."""
+        start, end = start or None, end or None
+        if start and end and start > end:
+            ui.notify('The start date is after the end date', type='warning')
+            return
+        if (start, end) != (view['start'], view['end']):
+            view.update(start=start, end=end)
+            station_view.refresh()
+
     def on_cell(e):
         x, y, _ = e.value
         sets, antennas = view['sets'], view['antennas']
@@ -186,14 +198,16 @@ async def health_page():
         df, st, pol = view['df'], view['station'], view['pol']
         if df is None or st is None:
             return
-        sets, antennas, z = health.grade_matrix(df, st, pol)
+        start, end = view['start'], view['end']
+        sets, antennas, z = health.grade_matrix(health.between(df, start, end), st, pol)
         view['sets'], view['antennas'] = sets, antennas
+        when = f' from {start or "the first set"} to {end or "the newest"}' if start or end else ''
         if not antennas:
-            ui.label(f'No {pol} rows for {st}.').classes('text-grey-7')
+            ui.label(f'No {pol} rows for {st}{when}.').classes('text-grey-7')
             return
         n_fail = int((z[:, -1] == health.FAIL).sum()) if len(sets) else 0
         ui.label(
-            f'{st} {pol}: {len(antennas)} antennas in {len(sets)} sets; {n_fail} failing in the newest. '
+            f'{st} {pol}: {len(antennas)} antennas in {len(sets)} sets{when}; {n_fail} failing in the newest of them. '
             'Click a cell for that antenna\'s history.'
         ).classes('text-xs text-grey-7')
         ui.echart(heatmap_options(sets, antennas, z, colors), on_point_click=on_cell).classes('w-full').style(
@@ -324,6 +338,13 @@ async def health_page():
                                                                                                 None)).props(
                         'dense outlined options-dense'
                     ).classes('w-36')
+                    tip = 'UTC observation date of the sets shown, both ends included; blank for no limit'
+                    start_in = ui.input('From', on_change=lambda e: set_range(e.value, end_in.value)).props(
+                        'type=date dense outlined clearable stack-label'
+                    ).classes('w-40').tooltip(tip)
+                    end_in = ui.input('To', on_change=lambda e: set_range(start_in.value, e.value)).props(
+                        'type=date dense outlined clearable stack-label'
+                    ).classes('w-40').tooltip(tip)
                     pol_pick = ui.toggle(['X', 'Y'], value='X',
                                          on_change=lambda e: e.value != view['pol'] and pick(view['station'], e.value,
                                                                                              view['antenna'])).props(

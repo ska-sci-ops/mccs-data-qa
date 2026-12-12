@@ -102,3 +102,14 @@ def test_no_tables(tmp_path):
     df = health.load(tmp_path)
     assert df.empty and health.failures(df).empty
     assert health.signature(tmp_path) == ()
+
+
+def test_between_dates(db):
+    """The heatmap's date range: both ends included, the end date taking in its whole day."""
+    df = health.load(db)
+    df = df[df['station'] == 's8-1']  # s10-3's one row is dated with the first set
+    assert set(health.between(df, '2026-12-02', '2026-12-03')['set']) == set(SETS[1:])
+    assert set(health.between(df, None, '2026-12-01')['set']) == {SETS[0]}
+    assert len(health.between(df)) == len(df)
+    sets, _, _ = health.grade_matrix(health.between(df, '2026-12-02'), 's8-1', 'X')
+    assert sets == SETS[1:]

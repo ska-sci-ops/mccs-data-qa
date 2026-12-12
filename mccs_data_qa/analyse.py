@@ -34,6 +34,32 @@ def add_derived(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+LOCAL_COLS = ('Perth Local Time (AWST)', 'Day/Night (AWST)')  # Written into latest.csv by write_local_time()
+
+
+def write_local_time(csv: str):
+    """ Add (or refresh) the Perth local time and Day/Night columns of latest.csv, after UTC Start, so the CSV and the
+    Observation log show them beside UTC Start and LST start (hr).
+
+    The CSV is read and written as text, so every other column is written back exactly as the spider wrote it.
+    Written beside it, then swapped in, so the report UI (which polls the file) never reads it half-written.
+    """
+    raw = pd.read_csv(csv, dtype=str, keep_default_na=False)
+    if 'UTC Start' not in raw:
+        return
+    t = pd.to_datetime(raw['UTC Start'].replace('', None), errors='coerce')
+    local = t + pd.Timedelta(hours=8)
+    awst = local.dt.strftime('%Y-%m-%d %H:%M:%S').fillna('')
+    day = ((local.dt.hour >= 6) & (local.dt.hour < 18)).map({True: 'Day', False: 'Night'}).where(local.notna(), '')
+    raw = raw.drop(columns=[c for c in LOCAL_COLS if c in raw])
+    at = raw.columns.get_loc('UTC Start') + 1
+    raw.insert(at, LOCAL_COLS[0], awst)
+    raw.insert(at + 1, LOCAL_COLS[1], day)
+    tmp = f'{csv}.tmp'
+    raw.to_csv(tmp, index=False)
+    os.replace(tmp, csv)
+
+
 def volume_summary(df: pd.DataFrame) -> pd.DataFrame:
     g = df.groupby(['Mode', 'Sub-mode'], sort=False)
     s = pd.DataFrame({
@@ -142,6 +168,8 @@ def write_calibration_report(df: pd.DataFrame, out: str):
 
 
 def main(csv='db/latest.csv', out='db/observation_log_analysis.xlsx', cal_out='db/calibration_sets.xlsx'):
+    write_local_time(csv)
+    print(f"Wrote {', '.join(LOCAL_COLS)} into {csv}")
     df = pd.read_csv(csv, keep_default_na=False, na_values=[''], dtype={'Mode': str, 'Sub-mode': str})
     df['Mode'] = df['Mode'].fillna('')
     df['Sub-mode'] = df['Sub-mode'].fillna('')   # antenna-bandpass sub-mode is ' ' -- preserved

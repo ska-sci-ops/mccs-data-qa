@@ -41,7 +41,8 @@ def main():
     for d in sorted(glob.glob(f"{a.sweeps_dir}/set_*_*") + glob.glob(f"{a.sweeps_dir}/run_*_*")):
         if os.path.exists(f"{d}/calibration_set.yaml"):
             continue
-        _, day, lst = os.path.basename(d).split('_')  # set_ or run_<yyyy-mm-dd>_<LST, 0.1 hr>
+        # set_ or run_<yyyy-mm-dd>_<LST, 0.1 hr>, a run perhaps with _<station> after
+        _, day, lst = os.path.basename(d).split('_')[:3]
         set_id = int(day.replace('-', '')) * 1000 + int(lst)
         rows = det[det['Set ID'] == set_id]
         files = {f.split('_s')[0]: f for f in os.listdir(d) if f.endswith('.uvx')}

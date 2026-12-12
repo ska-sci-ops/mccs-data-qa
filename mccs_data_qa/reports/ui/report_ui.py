@@ -108,6 +108,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     mark_color,
     mark_row,
     nav_button,
+    nav_menu,
     queue_menu,
     reviewer_chip,
     search_table,
@@ -167,16 +168,25 @@ def queue_views(show_report, show_tool) -> list[QueueView]:
 
 QUEUE_TIP = 'Running, queued and recently completed reports, conversions and database updates'
 
-# The UI's pages, {URL relative to the report page: (button text, icon, tooltip)}, in header order: the Queue menu
-# goes after QUEUE_AFTER
+# The UI's pages, {URL relative to the report page: (button text, icon, tooltip)}, in header order: pages in a MENUS
+# entry show in that menu, where its first page is; the Queue menu goes after QUEUE_AFTER
 PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
     'sets/': ('Browse sets', 'table_view', 'Browse, convert and update the calibration sets'),
+    'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv); convert a '
+                      'sweep on its own as a run'),
     'health/': ('Station health', 'monitor_heart', "Diagnose's antenna grades across sets: what fails, and since when"),
-    'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv)'),
+    'trends/': ('Trends', 'show_chart', "Delay fits across sets: each antenna's delay over time"),
+    'coverage/': ('Coverage', 'calendar_month', 'Sweeps by date, LST and station, and the sets left to convert'),
     'jobs/': ('History', 'history', 'Every finished job, and the logs of conversions and database updates'),
 }
-QUEUE_AFTER = 'observations/'
+# Header menus: (text, icon, tooltip, their pages' keys in PAGES)
+MENUS = [
+    ('Browse', 'travel_explore', 'Browse the calibration sets and the observation log', ('sets/', 'observations/')),
+    ('QA', 'fact_check', 'Results across sets: station health, delay trends and sweep coverage',
+     ('health/', 'trends/', 'coverage/')),
+]
+QUEUE_AFTER = 'coverage/'
 # Shown in the About dialog (Reviewer menu > About)
 ABOUT_PACKAGES = ('mccs-data-qa', 'ska-low-mccs-calibration', 'ska-ost-low-uv')
 CHANGELOG = Path(__file__).parents[3] / 'CHANGELOG.md'  # Repo root; found in a checkout or editable install
@@ -191,8 +201,12 @@ def header_nav(here: str, views: list[QueueView]):
         views: The Queue menu's queues (see queue_views()).
     """
     up = '../' * here.count('/')
+    menu_of = {p: m for m in MENUS for p in m[3]}
     for path, (text, icon, tip) in PAGES.items():
-        nav_button(text, icon, tip, up + path, active=path == here)
+        if (m := menu_of.get(path)) is None:
+            nav_button(text, icon, tip, up + path, active=path == here)
+        elif path == m[3][0]:
+            nav_menu(m[0], m[1], m[2], [(*PAGES[p], up + p, p == here) for p in m[3]])
         if path == QUEUE_AFTER:
             queue_menu(views, QUEUE_TIP)
     offer_resume()
@@ -260,6 +274,7 @@ class CalibrationPage(ReportPage):
 
     title = TITLE
     item_tab = 'Set'
+    summary_tab = 'Summary'
     items_noun = 'sets'
     search_placeholder = 'Search: a name, date or #tag'
     no_item_text = 'Select a calibration set from the folder panel.'
@@ -516,6 +531,13 @@ class CalibrationPage(ReportPage):
             b = ui.button('Delete set', icon='delete_forever', color='negative', on_click=lambda: self.ask_delete_set(s))
             b.props('unelevated no-caps').set_enabled(not outside)
             b.tooltip(outside or 'Delete the whole set folder: data, reports and QA marks')
+
+    # --- The Summary tab ---
+
+    def summary_panel(self, s: Path):
+        from mccs_data_qa.reports.ui.summary_view import summary_view
+
+        summary_view(s, set_stations(s), lambda d: self.show(self.run_for(d), self.t_report), self.on_summary_tab)
 
     @staticmethod
     def download_file(f: Path):
@@ -828,7 +850,15 @@ app.on_shutdown(stop_all)
 
 
 def main():
-    from mccs_data_qa.reports.ui import calibration_browser, health, job_history, observation_log  # noqa: F401  Register the sets/, health/, jobs/ and observations/ pages; they import this module
+    # Register the sets/, health/, trends/, coverage/, jobs/ and observations/ pages; they import this module
+    from mccs_data_qa.reports.ui import (  # noqa: F401
+        calibration_browser,
+        coverage_page,
+        health,
+        job_history,
+        observation_log,
+        trends_page,
+    )
 
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument(

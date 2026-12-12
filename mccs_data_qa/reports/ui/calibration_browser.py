@@ -1,13 +1,13 @@
 """calibration_browser.py: The Browse sets page (`sets/`) of the report UI.
 
-Lists every set in `<db>/calibration_sets.xlsx`, converts a set into `--root` with mccs-convert-set, and updates
-the database (mccs-spider, then mccs-analyse). Converted sets can be ticked, and Analyse writes a Jupyter notebook
+Lists every set of several observations in `<db>/calibration_sets.xlsx`, converts a set into `--root` with
+mccs-convert-set, and updates the database (mccs-spider, then mccs-analyse). A single sweep converts on its own, as a
+run, from the Observation log. Converted sets can be ticked, and Analyse writes a Jupyter notebook
 comparing the ticked ones (notebook_dialog.compare_dialog()). These run in their own queue (calsets.TOOLS), alongside the
 reports; their logs are on the History page. Registered by report_ui.main(); the grid columns are
 report_ui.set_columns().
 """
 
-import json
 from pathlib import Path
 
 from nicegui import app, run, ui
@@ -69,7 +69,7 @@ async def sets_page():
     # Filled by reload_if_new() once the page is sent: reading the workbook can outlast the page's 3 s response_timeout
     rows, details, by_id = [], {}, {}
     view = {'set': None, 'mtime': None, 'picked': []}  # picked: the ticked rows
-    want = nav().pop('browse_set', None)  # A set to show, from the Observation log's Set column
+    want = nav().pop('browse_set', None)  # A set to show, from the Observation log or Coverage page
     if CONVERT not in PARSERS:
         load_parser(CONVERT)
     browser = app.storage.browser['id']  # Each browser has its own options
@@ -297,16 +297,6 @@ async def sets_page():
                 'flat dense'
             ).tooltip('Untick every set')
             clear_picked.set_visibility(False)
-
-            def show_single(e):
-                """Swap the grid between calibration sets and single-station runs (its external filter)."""
-                ui.run_javascript(f'reportUI.single = {json.dumps(e.value)}')
-                grid.run_grid_method('onFilterChanged')
-
-            single = ui.switch('Show single-station sweeps', on_change=show_single)
-            single.props('dense').tooltip(
-                'Show only sweeps no other station took at the same time. They convert to run_<date>_<LST> folders.'
-            )
             ui.space()
             updated = ui.label(workbook_text()).classes('text-xs text-grey-7')
             with ui.button('Convert options', icon='tune').props('flat dense no-caps'):
@@ -345,10 +335,10 @@ async def sets_page():
                 'defaultColDef': GRID_OPTIONS['defaultColDef'] | {'filter': 'agTextColumnFilter', 'floatingFilter': True},
                 ':getRowId': 'reportUI.setId',
                 ':rowClassRules': 'reportUI.failedRow',
-                # Calibration sets by default; the 'Show single-station sweeps' switch swaps in the one-station runs.
-                # An external filter, so Clear filters and reloads keep it
+                # Sets of several observations: a single sweep converts as a run on the Observation log. An external
+                # filter, so Clear filters and reloads keep it
                 ':isExternalFilterPresent': '() => true',
-                ':doesExternalFilterPass': 'reportUI.singleFilter',
+                ':doesExternalFilterPass': 'reportUI.setsOnly',
                 # Tick boxes on the converted sets, for Analyse; a click on the row only shows the set below
                 'rowSelection': {
                     'mode': 'multiRow',
@@ -376,8 +366,7 @@ async def sets_page():
     ui.timer(5.0, reload_if_new)
     await ui.context.client.connected()
     await reload_if_new()
-    if want in by_id:  # Search for it, in the sets or the single-station runs, and show it below
-        single.set_value(by_id[want].get('n_obs') == 1)
+    if want in by_id:  # Search for it, and show it below
         search.set_value(str(want))
         view['set'] = want
         selected.refresh()

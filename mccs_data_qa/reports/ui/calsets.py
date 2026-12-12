@@ -190,7 +190,7 @@ DETAIL_COLS = ('Station ID', 'Observation ID', 'UTC Start', 'n_timesteps', 'n_fi
 
 
 # Set folder options of mccs-convert-set, filled in by the page
-CONVERT_SET_ARGS = ('set_id', 'xlsx', 'daq_dir', 'out_dir', 'list')
+CONVERT_SET_ARGS = ('set_id', 'xlsx', 'daq_dir', 'out_dir', 'list', 'obs', 'station')
 CONVERT, SPIDER = 'mccs_data_qa.convert_set', 'mccs_data_qa.cli'
 
 

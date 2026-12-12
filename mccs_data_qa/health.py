@@ -92,6 +92,22 @@ def grade_matrix(df: pd.DataFrame, station: str, pol: str) -> tuple[list[str], l
     return sets, antennas, z
 
 
+def between(df: pd.DataFrame, start=None, end=None, col: str = 'obs_utc_start') -> pd.DataFrame:
+    """Rows observed from the start date to the end date, both included (UTC; None for no limit).
+
+    Args:
+        df (pd.DataFrame): With a datetime column `col`.
+        start, end: Dates, as 'yyyy-mm-dd' strings, dates or Timestamps. An end date takes in its whole day.
+    """
+    t = pd.to_datetime(df[col])
+    keep = pd.Series(True, index=df.index)
+    if start:
+        keep &= t >= pd.Timestamp(start).normalize()
+    if end:
+        keep &= t < pd.Timestamp(end).normalize() + pd.Timedelta(days=1)
+    return df[keep]
+
+
 def failing_checks(row: pd.Series, grade: int = FAIL) -> list[str]:
     """The checks that gave this row (one antenna-pol in one set) the grade."""
     return [c.removeprefix('grade_') for c, v in row.items() if c.startswith('grade_') and not pd.isna(v) and v == grade]

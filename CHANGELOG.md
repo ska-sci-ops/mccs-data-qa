@@ -7,7 +7,28 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
-- Station health page (`health/`, in the header after Browse sets): Diagnose's per-antenna grades across every set in
+- Set summary (Summary tab on the Reports page, next to Set): one row per station from the reports already run:
+  quicklook flags and QA marks; a calibration run's flagged antennas and channels and QA marks; a delay fit run's
+  reference antenna, flagged antennas, delay spread and coherence; sensitivity A/T and SEFD (Stokes I, median over
+  channels); Diagnose's failing, warning and flagged antenna-pols. Pick the calibration and delay fit run; click a
+  cell to open its report; CSV download. Read by `mccs_data_qa.set_summary`, which also works in notebooks.
+- Trends page (`trends/`): one station's delay fits across sets. Per antenna, the spread of its delay and its largest
+  change, and in which set; a heatmap of antennas against sets of the delay change, delay, coherence or residual; and
+  one antenna's value against time, where a point opens that set's delay fit. Pick the calibration run whose delay
+  fits to read, the pol and a date range. Delays are relative to each set's median, as the reference antenna can
+  differ between sets. Read by `mccs_data_qa.trends`.
+- Coverage page (`coverage/`), from `latest.csv`: every set at its date and LST (converted, not converted, failed),
+  successful sweeps per LST hour by day and night, successful sweeps per month and station, data volume by mode, and
+  the sets still on the server but not converted, oldest first. Filter by date range and stations. Read by
+  `mccs_data_qa.coverage`.
+- Convert a single sweep from the Observation log: each correlator sweep has a Convert button, which converts that
+  observation on its own as a run (`mccs-convert-set <set> --obs <observation> --station <station>`), into
+  `run_<date>_<LST>`, or `run_<date>_<LST>_<station>` when its set has other observations. The Run column links to
+  the converted run. The convert options are shared with Browse sets.
+- `mccs-analyse` writes `Perth Local Time (AWST)` and `Day/Night (AWST)` into `latest.csv`, after `UTC Start`. The
+  Observation log shows UTC start, Perth time, Day/Night and LST first (working out the local time for older CSVs).
+- Station health: a From and To date for the heatmap.
+- Station health page (`health/`, in the QA menu): Diagnose's per-antenna grades across every set in
   `<db>/diagnose/antennas/`.
   - *Failing now* lists the antenna-pols failing in each station's newest set, as new, persistent (with the date they
     started failing and for how many sets) or failing in the only set that graded them, plus those that recovered.
@@ -34,6 +55,10 @@ The report UI shows this file under Reviewer > About.
 
 ### Changed
 
+- Header: Browse sets and Observation log are in a *Browse* menu, and Station health, Trends and Coverage in a *QA*
+  menu; the order is Reports, Browse, QA, Queue, History.
+- Browse sets lists only sets of several observations. The *Show single-station sweeps* switch is gone: a single
+  sweep converts from the Observation log, as a run.
 - Header order is now Reports, Browse sets, Observation log, Queue, History. *Calibration browser* is renamed *Browse
   sets* and *Job history* is renamed *History*.
 - The reviewer button in the header is a settings cog with no initials; the initials are still set in its menu, next

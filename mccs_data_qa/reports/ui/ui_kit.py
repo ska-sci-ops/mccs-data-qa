@@ -152,6 +152,25 @@ def nav_button(text: str, icon: str, tip: str, target: str, active: bool = False
     return btn.tooltip(f'{tip} (this page)' if active else tip)
 
 
+def nav_menu(text: str, icon: str, tip: str, entries: list[tuple[str, str, str, str, bool]]):
+    """Header menu of page links, each entry (text, icon, tooltip, target, active). Marked like nav_button() when one
+    of its pages is shown."""
+    active = any(e[4] for e in entries)
+    with ui.button(text, icon=icon).props('flat no-caps color=white icon-right=arrow_drop_down') as btn:
+        if active:
+            btn.classes('nav-active').props('aria-current=page')
+        btn.tooltip(tip)
+        with ui.menu():
+            for e_text, e_icon, e_tip, target, here in entries:
+                with ui.menu_item(on_click=lambda t=target: ui.navigate.to(t)).classes(
+                    'font-bold' if here else ''
+                ).tooltip(f'{e_tip} (this page)' if here else e_tip):
+                    with ui.item_section().props('avatar'):
+                        ui.icon(e_icon)
+                    ui.item_section(e_text)
+    return btn
+
+
 def git_source(path: Path) -> str:
     """Branch and short commit of the git checkout holding path, '+ local changes' if it has any; '' if not one."""
 

@@ -144,6 +144,7 @@ class ReportPage:
 
     title = 'Reports'
     item_tab = 'Item'  # Tab of the selected item
+    summary_tab: str | None = None  # Tab of the item's report results (summary_panel()), if a subclass names one
     item_icon = 'dataset'
     items_noun = 'items'  # What the items are called, e.g. 'sets'
     search_placeholder = 'Search: a name'
@@ -189,6 +190,9 @@ class ReportPage:
 
     def item_panel(self, item: Path):
         """Content of the Item tab."""
+
+    def summary_panel(self, item: Path):
+        """Content of the summary tab (see summary_tab)."""
 
     def table_columns(self) -> list[dict] | None:
         """AG Grid columns of the folder's item table, or None for no table. Rows need a 'folder' field."""
@@ -396,12 +400,16 @@ class ReportPage:
                     'active-color=primary indicator-color=secondary'
                 ) as self.tabs:
                     self.t_item = ui.tab(self.item_tab)
+                    self.t_summary = ui.tab(self.summary_tab) if self.summary_tab else None
                     self.t_log = ui.tab('Log')
                     self.t_report = ui.tab('Report')
                     self.t_files = ui.tab('Files')
                 with ui.tab_panels(self.tabs, value=self.t_item).classes('w-full'):
                     with ui.tab_panel(self.t_item):
                         self.item_info()
+                    if self.t_summary is not None:
+                        with ui.tab_panel(self.t_summary):
+                            self.item_summary()
                     with ui.tab_panel(self.t_log):
                         self.log = LogView('70vh')
                     with ui.tab_panel(self.t_report):
@@ -423,8 +431,13 @@ class ReportPage:
     def refresh_all(self):
         """Rebuild the item panel, the cards and the folder list, after files changed under them."""
         self.item_info.refresh()
+        self.refresh_summary()
         self.reports.refresh()
         self.folder.refresh()
+
+    def refresh_summary(self):
+        if self.t_summary is not None:
+            self.item_summary.refresh()
 
     # --- Folder browser --------------------------------------------------------------------------------------
 
@@ -436,9 +449,11 @@ class ReportPage:
             # Stay in the parent folder, so the other items are still listed
             self.state['dir'], self.state['set'] = d.parent, d
             self.item_info.refresh()
+            self.refresh_summary()
             self.reports.refresh()
             self.follow_item(d)
-            self.tabs.set_value(self.t_item)
+            # Stay on the summary tab, to step through the items' summaries
+            self.tabs.set_value(self.t_summary if self.on_summary_tab() else self.t_item)
             self.pick_options_update()
         if same and self.state['dir'] == d.parent:
             # Move the highlight rather than rebuild the whole list
@@ -609,6 +624,13 @@ class ReportPage:
             ui.label(self.no_item_text)
             return
         self.item_panel(s)
+
+    @ui.refreshable_method
+    def item_summary(self):
+        if self.item is None:
+            ui.label(self.no_item_text)
+            return
+        self.summary_panel(self.item)
 
     # --- Task cards ------------------------------------------------------------------------------------------
 
@@ -1000,8 +1022,12 @@ class ReportPage:
             if p.is_file():
                 ui.link(p.relative_to(r.dir).as_posix(), url(p), new_tab=True)
 
+    def on_summary_tab(self) -> bool:
+        return self.t_summary is not None and self.tabs.value in (self.t_summary, self.summary_tab)
+
     def on_item_tab(self) -> bool:
-        return self.tabs.value in (self.t_item, self.item_tab)
+        """On the item's own tabs (item or summary), rather than a run's."""
+        return self.tabs.value in (self.t_item, self.item_tab) or self.on_summary_tab()
 
     def pick_options_update(self):
         """List the item's summary (the Item tab) and its runs in the run picker."""

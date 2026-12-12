@@ -67,8 +67,7 @@
     // Only converted sets can be ticked for Analyse
     converted: (n) => !!n.data?.converted,
     failedRow: {'sets-failed': (p) => p.data.status === 'FAILED'},
-    // Calibration sets by default; the 'Show single-station sweeps' switch sets single to show the one-station runs
-    single: false,
-    singleFilter: (n) => (n.data.n_obs === 1) === reportUI.single,
+    // Browse sets lists sets of several observations; single sweeps convert as runs on the Observation log
+    setsOnly: (n) => n.data.n_obs !== 1,
   };
 })();

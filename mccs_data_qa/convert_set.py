@@ -1,4 +1,5 @@
-""" convert_set.py -- convert every sweep in a calibration set (by Set ID) to UVX. """
+""" convert_set.py -- convert every sweep in a calibration set (by Set ID) to UVX, or one of its observations on its
+own as a run (--obs). """
 
 import argparse
 import glob
@@ -95,6 +96,20 @@ def set_folder(out_dir, set_id, date, single=False):
     return f"{out_dir}/{'run' if single else 'set'}_{pd.to_datetime(date):%Y-%m-%d}_{set_id % 1000:03d}"
 
 
+def run_folder(out_dir, set_id, date, station=None):
+    """ Folder an observation converted on its own (a run, mccs-convert-set --obs) goes to: run_<date>_<LST>, as for a
+    single-station set, or run_<date>_<LST>_<station> when the set has other observations, so runs of its stations
+    don't share a folder.
+    """
+    f = set_folder(out_dir, set_id, date, single=True)
+    return f"{f}_{str(station).lower()}" if station else f
+
+
+def obs_folder(out_dir, set_id, date, station, n_obs):
+    """ run_folder() of one observation of a set of n_obs observations. """
+    return run_folder(out_dir, set_id, date, station if n_obs > 1 else None)
+
+
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('set_id', type=int, help="Set ID from calibration_sets.xlsx")
@@ -103,6 +118,10 @@ def build_parser():
     p.add_argument('--out-dir', default='sweeps')
     p.add_argument('--n-expected', default='321,385', help="expected correlation files per EB (comma-separated list allowed)")
     p.add_argument('--include-failed', action='store_true', help="also convert observations flagged FAILED")
+    p.add_argument('--obs', default=None, metavar='OBSERVATION_ID',
+                   help="convert only this observation of the set, on its own, as a run (see run_folder())")
+    p.add_argument('--station', default=None,
+                   help="with --obs: the observation's station, where one observation ID covers several")
     p.add_argument('--list', action='store_true', help="show the set's observations and exit")
     add_quantise_arg(p)
     return p
@@ -121,7 +140,17 @@ def main():
     if a.list:
         return
 
-    out_dir = set_folder(a.out_dir, a.set_id, s['Date (UTC)'].iloc[0], single=len(s) == 1)
+    n_obs = len(s)
+    if a.obs:  # One observation, as a run
+        s = s[s['Observation ID'] == a.obs]
+        if a.station:
+            s = s[s['Station ID'].astype(str).str.lower() == a.station.lower()]
+        if len(s) != 1:
+            sys.exit(f"--obs {a.obs}{f' --station {a.station}' if a.station else ''} matches {len(s)} observations of "
+                     f"set {a.set_id}: give one (and --station where an observation has several)")
+        out_dir = obs_folder(a.out_dir, a.set_id, s['Date (UTC)'].iloc[0], s['Station ID'].iloc[0], n_obs)
+    else:
+        out_dir = set_folder(a.out_dir, a.set_id, s['Date (UTC)'].iloc[0], single=n_obs == 1)
 
     s_all = s
     if not a.include_failed:
