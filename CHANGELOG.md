@@ -5,6 +5,8 @@ The report UI shows this file under Reviewer > About.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-13
+
 ### Added
 
 - Imager (Set tab): an all-sky image of one station and channel that redraws as you change it. Pick the station,
@@ -17,7 +19,6 @@ The report UI shows this file under Reviewer > About.
 - Delete UVX (Set tab): deletes a set's UVX files, keeping its yaml, reports, calibration runs and QA marks. Reports
   that need the data then say so until the set is converted again.
 - File sizes on the Set tab: a size column in the Files table, and how many files are on disk and their total.
-
 - Set summary (Summary tab on the Reports page, next to Set): one row per station from the reports already run:
   quicklook flags and QA marks; a calibration run's flagged antennas and channels and QA marks; a delay fit run's
   reference antenna, flagged antennas, delay spread and coherence; sensitivity A/T and SEFD (Stokes I, median over
@@ -55,7 +56,6 @@ The report UI shows this file under Reviewer > About.
     `.uvx`), as `compress_reports` leaves them out.
   - *Download run* on the Files tab: one run, keeping its cal files.
   - The zips go to a temporary folder, never into the set, and are deleted after an hour.
-
 - Compare several sets in a notebook: tick sets in the Browse sets grid (converted sets only) or in the Reports
   page's sets table, then click Analyse. It writes a notebook to `<notebook dir>/compare/` from a template that takes
   `SET_DIRS` (built in: *Compare sets*, *Blank, several sets*) and opens it in JupyterLab, through the hub in
@@ -67,17 +67,27 @@ The report UI shows this file under Reviewer > About.
 - The Set tab's *Analyse in a notebook* button and its dialog are now *Analyse (Jupyter)*. Its buttons are, in
   order, Imager, Analyse (Jupyter), Download reports and *Tidy*, a menu holding Delete reports, Delete UVX and Delete
   set, least to most destructive.
-- Header: Browse sets and Observation log are in a *Browse* menu, and Station health, Trends and Coverage in a *QA*
-  menu; the order is Reports, Browse, QA, Queue, History.
+- Header: Reports, then a *Browse* menu (Browse sets, Observation log), a *QA* menu (Station health, Trends,
+  Coverage), Queue and History. *Calibration browser* is renamed *Browse sets* and *Job history* is renamed *History*.
 - Browse sets lists only sets of several observations. The *Show single-station sweeps* switch is gone: a single
   sweep converts from the Observation log, as a run.
-- Header order is now Reports, Browse sets, Observation log, Queue, History. *Calibration browser* is renamed *Browse
-  sets* and *Job history* is renamed *History*.
 - The reviewer button in the header is a settings cog with no initials; the initials are still set in its menu, next
   to About.
+- Delay fits reference phases to the station mean by default (`--ref-ant mean`; `--ref-ant auto` gives the old single
+  reference antenna) in the delay fit, Sun holography and Diagnose reports. With one reference antenna, its own
+  departure from a delay line appeared, negated, in every other antenna's residual (the stripes common to all rows of
+  the Residuals plot) and added its variance to every residual rms, which could hide bad antennas and channels. On
+  the 2026-12-10 sets, S8-1's median residual rms fell from 6.3/9.0 to 4.3/6.3° (X/Y) and S9-1's from 15.5/16.2 to
+  2.7/3.0°, exposing a faulty smartbox. The Residuals caption states the reference used.
+- The report UI is titled *MCCS Data QA* (header, browser tab and About), not *SKA-Low UV reports*.
+- The Report tab is now *Reports*, and opening it with no run picked shows the item's first report (a set's
+  calibration summary if it has one), not an empty tab.
 
 ### Fixed
 
+- A download the browser cancels before its first byte no longer logs `RuntimeError: No response returned.`
+- The resume toast's job list scrolls inside a card capped to the window, so a long queue keeps its buttons in view,
+  and Resume no longer raises "The parent element this slot belongs to has been deleted".
 - Deleting a calibration run no longer raises "The parent element this slot belongs to has been deleted": the run
   list's refresh removed the row the delete handler ran in before it could notify. Importing a run and deleting a
   set or its reports now run the same way, in the page rather than the clicked button's row.
