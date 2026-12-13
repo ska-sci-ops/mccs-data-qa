@@ -75,7 +75,8 @@ def check_channels(cal, name: str) -> None:
     if n < f.size:
         raise ValueError(
             f'{name}: {f.size} channels but only {n} distinct frequencies, so no delay can be fitted. '
-            'Likely made by the old resume bug: calibrate this set again (run_stefcal --reuse-cal redoes bad cals).'
+            'It was probably made by the old resume bug: calibrate this set again '
+            '(run_stefcal --reuse-cal redoes bad cals).'
         )
 
 
@@ -365,7 +366,7 @@ def _plot_residuals(name: str, res: dict, plotdir: Path) -> str:
 
 def _residual_caption(name: str, ref_ant: str | None) -> str:
     """Caption of the Residuals plot: what structure common to every antenna means for this reference."""
-    cap = f'{name}: residual phase (data - fit), flagged antennas and channels blank.'
+    cap = f'{name}: residual phase (data − fit). Flagged antennas and channels are blank.'
     if ref_ant == MEAN_REF_LABEL:
         return cap + ' Phases are relative to the station mean, so a phase common to every antenna is removed.'
     if ref_ant:
@@ -381,7 +382,8 @@ def _plot_delays(name: str, res: dict, positions: dict | None, plotdir: Path) ->
     if positions and cal.telescope in positions and all(a in positions[cal.telescope] for a in ants):
         enu = np.array([positions[cal.telescope][a] for a in ants])
     elif positions:
-        logger.warning(f'{name}: no UVX antenna positions for station {cal.telescope}, plotting against index')
+        logger.warning(f'{name}: there are no UVX antenna positions for station {cal.telescope}, so the plot is '
+                       'against antenna index')
 
     good = ~fit['flags']
     vals = fit['delay_ns'][good]
@@ -469,7 +471,7 @@ def delay_fit_report(
     outdir: str | Path,
     positions: dict | None = None,
     extra_tabs: list | None = None,
-    title: str = 'Delay Fit Report',
+    title: str = 'Delay fit report',
     cli_args: dict | None = None,
     info: list | None = None,
 ) -> Path:
@@ -531,7 +533,7 @@ def delay_fit_report(
             lambda: figs(
                 [_plot_phase_fits(n, r, p, plotdir) for n, r in results.items() for p in range(2)],
                 captions=[
-                    f'{n} {POLS[p]}: measured phase (black) and delay model (red)'
+                    f'{n} {POLS[p]}: the measured phase is in black and the delay model in red.'
                     for n in results
                     for p in range(2)
                 ],
@@ -553,7 +555,7 @@ def delay_fit_report(
             'Delay spectra',
             lambda: figs(
                 [_plot_delay_spectra(n, r, plotdir) for n, r in results.items()],
-                captions=[f'{n}: delay spectrum per antenna' for n in results],
+                captions=[f'{n}: the plot shows the delay spectrum of each antenna.' for n in results],
             ),
         ),
         guarded_tab(
@@ -714,8 +716,9 @@ def delay_fit_summary(
                 s: [
                     (
                         _plot_station_runs(s, {run: r[s]['fit'] for run, r in runs.items() if s in r}, plotdir),
-                        f"{s}: fitted delay (each run's median removed), residual rms and coherence per antenna; "
-                        'flagged and reference antennas left out',
+                        f"{s}: the plots show the fitted delay (each run's median removed), residual rms and "
+                        "coherence per antenna; "
+                        'flagged and reference antennas are left out.',
                     )
                 ]
                 for s in stations
@@ -731,7 +734,8 @@ def delay_fit_summary(
             }
             stems = {run: stem for run, stem in stems.items() if stem}
             captions = [
-                f'{run} against {ref}: fitted delays of antennas unflagged in both. A constant offset comes '
+                f'{run} against {ref}: the points are the fitted delays of antennas unflagged in both. A '
+                'constant offset comes '
                 'from a different reference antenna.'
                 for run in stems
             ]
@@ -748,7 +752,7 @@ def delay_fit_summary(
         for png in plotdir.glob('*.png'):  # Left by a comparison of other runs
             png.unlink()
         tabs += [guarded_tab('stations', 'By station', by_station), guarded_tab('compare', 'Delay comparison', pairs)]
-    write_report(index_fn, 'Delay Fit Comparison' if compare else 'Delay Fits', info, tabs, show_version())
+    write_report(index_fn, 'Delay fit comparison' if compare else 'Delay fits', info, tabs, show_version())
     if compare:
         # Which runs this page compares, so a batch can tell which sets have calibration runs it lacks
         compared_fn.write_text(json.dumps({'runs': list(runs)}, indent=1))
@@ -768,7 +772,8 @@ def add_fit_args(p: argparse.ArgumentParser):
     g.add_argument(
         '--ref-ant',
         default=MEAN_REF,
-        help="Phase reference: 'mean' (station-mean phase, default), an antenna index or name, 'auto' (the antenna "
+        help="Phase reference to fit against: 'mean' (station-mean phase, default), an antenna index or name, "
+             "'auto' (the antenna "
         "valid in most channels) or 'none'",
     )
     g.add_argument(
@@ -778,7 +783,8 @@ def add_fit_args(p: argparse.ArgumentParser):
         help='Flag antennas with fit coherence below this (1 = perfectly linear phase)',
     )
     g.add_argument(
-        '--sigma-thr', type=float, default=DEFAULT_SIGMA_THR, help='Antenna and channel outlier threshold'
+        '--sigma-thr', type=float, default=DEFAULT_SIGMA_THR, help='Threshold above which antennas and channels '
+                                                                   'count as outliers'
     )
     g.add_argument(
         '--zero-phase0',
@@ -825,7 +831,7 @@ def fit_cal_runs(
         found = sorted(glob.glob(os.path.join(glob.escape(str(d)), '*.cal')), key=station_key)
         found = [f for f in found if sel is None or Path(f).stem in sel]
         if not found:
-            raise ValueError(f'No .cal files in {d}; run run_stefcal.py first')
+            raise ValueError(f'There are no .cal files in {d}; run run_stefcal.py first')
         files[Path(d).name] = found
     uvx = sorted(glob.glob(os.path.join(glob.escape(str(datadir)), f'{eb}.uvx'))) if datadir else []
     positions = antenna_positions(uvx)
@@ -844,7 +850,7 @@ def fit_cal_runs(
             args.zero_phase0,
         )
         index_fn = delay_fit_report(
-            results, rundir, positions=positions, title=f'Delay Fit Report: {run}', cli_args=vars(args)
+            results, rundir, positions=positions, title=f'Delay fit report: {run}', cli_args=vars(args)
         )
         print(f'Wrote {index_fn}')
         index_fns.append(index_fn)
@@ -855,7 +861,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Command-line argument parser."""
     p = input_parser(__doc__, outdir='delay_fit', static_flags=False)
     io = p.add_argument_group('input and output')
-    io.add_argument('--caldir', required=True, nargs='+', help='Calibration run folders of {station}.cal files')
+    io.add_argument('--caldir', required=True, nargs='+', help='Calibration run folders that hold the {station}.cal files')
     add_fit_args(p)
     return p
 

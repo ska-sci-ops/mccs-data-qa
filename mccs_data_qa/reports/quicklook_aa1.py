@@ -1,7 +1,7 @@
 """quicklook_aa1.py: Generate an AA1 quick-look QA report webpage from a set of UVX station files.
 
 Calibrates each station at one channel, then renders antenna-flagging, correlation-matrix, all-sky-image,
-fractional-difference and station-averaged healpix plots into an HTML report, with a healpix FITS file of
+fractional-difference and station-averaged HEALPix plots into an HTML report, with a HEALPix FITS file of
 the combined image. All output is written into one directory.
 
 Usage:
@@ -216,7 +216,7 @@ def _plot_frac_diff(
             pol_idx=pol_idx,
             overlay_coords='altaz',
         )
-    plt.suptitle(f'Fractional difference from all-station average, {label}')
+    plt.suptitle(f'Fractional difference from the all-station average, {label}')
     plt.tight_layout()
     fn = f'frac_diff_{label.lower().replace("-", "")}.png'
     plt.savefig(outdir / fn)
@@ -373,7 +373,7 @@ def quicklook_aa1(
 
         def combined():
             fn_png, fn_fits = _combined_healpix(aas, bad_stations, outdir_path)
-            return fig(fn_png, f'Station-averaged healpix image, <a href="{fn_fits}">download FITS</a>')
+            return fig(fn_png, f'Station-averaged HEALPix image, <a href="{fn_fits}">download FITS</a>')
 
         plot_tabs += [
             guarded_tab('fracdiff', 'Fractional differences', frac_diff),
@@ -466,7 +466,7 @@ def build_parser() -> argparse.ArgumentParser:
         '--dg-threshold',
         type=float,
         default=DEFAULT_DG_THRESHOLD,
-        help='dG threshold above which a station is excluded',
+        help='StefCal convergence (dG) threshold above which a station is excluded',
     )
     return parser
 

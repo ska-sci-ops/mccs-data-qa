@@ -122,7 +122,7 @@ def _holo_sweep(
         with aa.select(f=i):
             sun_alt.append(float(aa.coords.get_alt_az(aa.coords.get_sun()).alt.deg))
     if min(sun_alt) < MIN_SUN_ALT:
-        logger.warning(f'{aa.name}: Sun altitude {sun_alt[0]:.1f} to {sun_alt[1]:.1f} deg across the sweep')
+        logger.warning(f'{aa.name}: the Sun altitude runs from {sun_alt[0]:.1f} to {sun_alt[1]:.1f} deg across the sweep')
 
     def calibrate(aa, ant_flags):
         # The Sun's ICRS position barely moves during a sweep; each channel is phased at its own time
@@ -166,7 +166,7 @@ def _plot_apertures(fn: str, cal_paths: dict, freq_mhz: float, plotdir: Path, ig
     ok = np.flatnonzero(~np.any([c.flags.channel.values for c in cals.values()], axis=0))
     if ok.size and freq_idx not in ok:
         new_idx = int(ok[np.argmin(np.abs(ok - freq_idx))])
-        logger.info(f'Channel {freq_idx} is flagged, using channel {new_idx} for the aperture images')
+        logger.info(f'Channel {freq_idx} is flagged, so channel {new_idx} is used for the aperture images')
         freq_idx = new_idx
     aa.set_idx(f=freq_idx)
     holo = aa.calibration.holography
@@ -182,14 +182,14 @@ def _plot_apertures(fn: str, cal_paths: dict, freq_mhz: float, plotdir: Path, ig
         stem = f'{aa.name}_aperture_{label.replace(" ", "_")}'
         plt.savefig(plotdir / f'{stem}.png', bbox_inches='tight')
         plt.close('all')
-        apertures.append((stem, f'{aa.name}: {label}, flagged antennas circled in red'))
+        apertures.append((stem, f'{aa.name}: {label}. Flagged antennas are circled in red.'))
 
         holo.plot_farfield_beam_pattern()
         plt.title(f'{aa.name} far-field beam, {f_mhz:.1f} MHz, {label}')
         stem = f'{aa.name}_farfield_{label.replace(" ", "_")}'
         plt.savefig(plotdir / f'{stem}.png', bbox_inches='tight')
         plt.close('all')
-        farfields.append((stem, f'{aa.name}: {label}, simulated array factor grey dashed'))
+        farfields.append((stem, f'{aa.name}: {label}. The grey dashed line is the simulated array factor.'))
     return aa.name, apertures, farfields
 
 
@@ -265,7 +265,7 @@ def holo_suncal(
         rundir,
         positions=antenna_positions(files),
         extra_tabs=extra_tabs,
-        title='Sun Holography Calibration Report',
+        title='Sun holography calibration report',
         cli_args=cli_args,
         info=[('UTC start', utc0), ('LST start', lst0)],
     )
@@ -281,7 +281,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--n-jobs',
         type=int,
         default=4,
-        help='Stations calibrated in parallel, on the CPU; reduced to what fits in host memory (~4 GB each)',
+        help='Number of stations to calibrate in parallel, on the CPU; it is reduced to what fits in host '
+             'memory (~4 GB each)',
     )
     io.add_argument(
         '--reuse-cal',
@@ -289,7 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='Keep existing {station}.cal files in the run folder instead of recalibrating',
     )
     io.add_argument(
-        '--freq-mhz', type=float, default=DEFAULT_FREQ_MHZ, help='Frequency (MHz) of the aperture images'
+        '--freq-mhz', type=float, default=DEFAULT_FREQ_MHZ, help='Frequency (MHz) at which to make the aperture images'
     )
     p.add_argument(
         '--eep',

@@ -42,7 +42,7 @@ async def imager_dialog(s: Path):
 async def _imager_dialog(set_dir: Path):
     uvx = await run.io_bound(imager.stations, set_dir)
     if not uvx:
-        ui.notify(f'No UVX files in {set_dir.name}', type='warning')
+        ui.notify(f'There are no UVX files in {set_dir.name}', type='warning')
         return
     first = next(iter(uvx))
     freqs = {first: await run.io_bound(imager.frequencies_mhz, uvx[first])}
@@ -176,9 +176,9 @@ async def _imager_dialog(set_dir: Path):
 
     def show_view():
         view_note.set_text({
-            'I': 'One panel: I = XX + YY.',
+            'I': 'Shows one panel: I = XX + YY.',
             'stokes4': 'Four panels: I, Q, U, V.',
-            'inst4': 'Four panels: XX, Re XY, Im XY, YY (no YX plane).',
+            'inst4': 'Shows four panels: XX, Re XY, Im XY, YY (no YX plane).',
         }[view.value])
 
     def fill_cal(st: str, keep: str | None):
@@ -188,11 +188,11 @@ async def _imager_dialog(set_dir: Path):
         cal.value = keep if keep in usable else (imager.default_cal(choices) or NO_CAL)
         missing = [name for name, ok in choices if not ok]
         if not choices:
-            cal_note.set_text('No calibration runs in this set yet.')
+            cal_note.set_text('This set has no calibration runs yet.')
         elif missing:
-            cal_note.set_text(f'Not listed, no {st}.cal: {", ".join(missing)}')
+            cal_note.set_text(f'These runs have no {st}.cal, so they are not listed: {", ".join(missing)}')
         else:
-            cal_note.set_text(f'{len(usable)} calibration run{"s" * (len(usable) != 1)}, newest first.')
+            cal_note.set_text(f'The list holds {len(usable)} calibration run{"s" * (len(usable) != 1)}, newest first.')
 
     async def on_station():
         st = station.value

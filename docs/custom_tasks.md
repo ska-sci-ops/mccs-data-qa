@@ -9,7 +9,7 @@ next to the built-in reports, and runs it the same way:
 - the **Log** tab, which streams the script's output, and the **Report** tab, which shows its `index.html`;
 - resume after a UI restart, the History page, and the report's icon in the set grid.
 
-Code: `mccs_data_qa/reports/ui/custom_tasks.py`. Tests: `tests/test_custom_tasks.py`.
+The code is in `mccs_data_qa/reports/ui/custom_tasks.py` and the tests are in `tests/test_custom_tasks.py`.
 
 ## Quick start
 
@@ -41,7 +41,7 @@ Code: `mccs_data_qa/reports/ui/custom_tasks.py`. Tests: `tests/test_custom_tasks
 
 ## Tasks file
 
-A top-level `tasks:` list with one mapping per task. Cards appear after the built-in ones, in file order.
+The file holds a top-level `tasks:` list with one mapping per task. Its cards appear after the built-in ones, in file order.
 
 | Key | Required | Meaning |
 |---|---|---|
@@ -51,9 +51,9 @@ A top-level `tasks:` list with one mapping per task. Cards appear after the buil
 | `title` | yes | Card title. |
 | `desc` | yes | One-line description, shown on the card. |
 | `picks` | no | `''` (default): no calibration run. `optional`: the card has a calibration-run picker, and the picked run, if any, is passed as `--caldir`. `one`: a run must be picked; the card is disabled on sets without one, and the job waits in the queue until that run has its cal files. |
-| `priority` | no | `true` queues it ahead of the other reports, like Quicklook. |
-| `day_only` | no | `true` disables it on night-time sets (Sun down). |
-| `two_integrations` | no | `true` disables it on sets with one integration per channel. |
+| `priority` | no | `true` queues the task ahead of the other reports, like Quicklook. |
+| `day_only` | no | `true` disables the card on night-time sets (Sun down). |
+| `two_integrations` | no | `true` disables the card on sets with one integration per channel. |
 
 A bad entry (unknown key, missing field, name clash, missing script) is logged at startup and skipped, and the
 other tasks still load. A file that can't be read is logged and ignored.
@@ -72,10 +72,10 @@ The UI runs a `.py` task as `python FILE ARGS` and a module task as `python -m M
   and module-level code must be quick and free of side effects;
 - write `<outdir>/index.html`, which the Report tab shows. Put PNGs, CSVs and other files beside it; the Files tab
   lists them, and relative links work;
-- exit 0 on success and non-zero on failure. The card shows `failed (code)`.
+- exit 0 on success and non-zero on failure, in which case the card shows `failed (code)`.
 
 **The UI passes** `--datadir=<set>`, `--eb=*` and `--outdir=<set>/reports/<name>`, and `--caldir <run>` when a
-calibration run is picked. Then come the options from the form that differ from their defaults. These set-derived
+calibration run is picked. After them come the options from the form that differ from their defaults. These set-derived
 options are hidden in the form: `datadir`, `eb`, `outdir`, `caldir`, `delay_caldir`, `fitdir`, `db`.
 
 **Form fields** come from the parser's arguments:
@@ -117,7 +117,7 @@ card instead of failing the report), `figs(...)`, `table(...)`, `args_table(...)
 
 | Symptom | Cause |
 |---|---|
-| No card | The entry was skipped: look for `task N skipped:` in the UI's startup log. Or the UI wasn't restarted, or was started without `--tasks`. |
+| No card | The entry was skipped (look for `task N skipped:` in the UI's startup log), or the UI wasn't restarted, or it was started without `--tasks`. |
 | Card says *Cannot load its options: …* | Importing the script or calling `build_parser()` raised; the message says why. Run `python -c "import runpy; runpy.run_path('my_task.py').get('build_parser')()"` to reproduce it. |
 | Run fails straight away with a usage error | The script's parser rejects the arguments the UI passes. Check that it has `--datadir`, `--eb`, `--outdir` (and `--caldir` with `picks`). |
 | Report tab stays empty | The script didn't write `<outdir>/index.html`. |
@@ -126,8 +126,8 @@ card instead of failing the report), `figs(...)`, `table(...)`, `args_table(...)
 
 Only the card metadata of the built-in reports is declarative: script, icon, title, description, and which runs
 they read. Their behaviour depends on code keyed on their names. That code names calibration run folders from the
-stefcal options, writes `delay_fit/<run>` folders, adds the Fit new / Refit all / Compare all buttons, draws the
+StefCal options, writes `delay_fit/<run>` folders, adds the Fit new / Refit all / Compare all buttons, draws the
 custom Calibration card, marks station QA after a quicklook, and resumes a calibration with `--reuse-cal`. Moving the
-metadata to YAML would split each report between a YAML file and that code, and save little. Custom tasks register
-into the same `SCRIPTS`/`INFO` tables as the built-ins, so the two can be merged later, if custom tasks grow
-features the built-ins need.
+metadata to YAML would split each report between a YAML file and that code, and would save little. Custom tasks register
+into the same `SCRIPTS`/`INFO` tables as the built-ins, so the two can be merged later if custom tasks gain
+the features that the built-ins need.

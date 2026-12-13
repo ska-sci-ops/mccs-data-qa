@@ -108,7 +108,7 @@ class CalSet:
     def __init__(self, path: str | Path):
         self.path = Path(path).expanduser().resolve()
         if not (self.path / SET_YAML).exists():
-            raise FileNotFoundError(f'No {SET_YAML} in {self.path}: not a calibration set')
+            raise FileNotFoundError(f'{self.path} has no {SET_YAML}, so it is not a calibration set')
 
     def __repr__(self) -> str:
         runs = ', '.join(r.name for r in self.runs()) or 'none'
@@ -173,7 +173,7 @@ class CalSet:
         try:
             return self.uvx_files[station]
         except KeyError:
-            raise KeyError(f'No UVX file for {station} in {self.name}; stations: {self.stations}') from None
+            raise KeyError(f'{self.name} has no UVX file for {station}; its stations are {self.stations}') from None
 
     @property
     def qa(self) -> dict:
@@ -216,7 +216,7 @@ class CalSet:
         for r in self.runs():
             if r.name in (name, f'{task}/{name}'):
                 return r
-        raise LookupError(f'No run {name!r} in {self.name}; runs: {[r.name for r in self.runs()]}')
+        raise LookupError(f'{self.name} has no run {name!r}; its runs are {[r.name for r in self.runs()]}')
 
     @property
     def cal_runs(self) -> list[Run]:
@@ -349,5 +349,5 @@ def diagnose_trends(db: str | Path, table: str = 'antennas', sets: list[str] | N
     if sets is not None:
         files = [f for f in files if f.stem in set(sets)]
     if not files:
-        raise FileNotFoundError(f'No diagnose tables in {Path(db) / "diagnose" / table}')
+        raise FileNotFoundError(f'There are no diagnose tables in {Path(db) / "diagnose" / table}')
     return pd.concat([pd.read_parquet(f).assign(set=f.stem) for f in files], ignore_index=True)

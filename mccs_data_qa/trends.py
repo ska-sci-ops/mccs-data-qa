@@ -21,10 +21,11 @@ from mccs_data_qa.calset import station_key
 LIGHT_SPEED = 299_792_458.0  # m/s
 NEWEST = ''  # The run choice meaning each set's newest delay fit
 DELAY_VALUES = {
-    'dev': ('Delay change (ns)', "Delay less the set's median, less the antenna's median over the sets shown"),
-    'delay_rel': ('Delay (ns)', "Delay less the set's median over unflagged antennas"),
-    'coherence': ('Coherence', 'Fit coherence: 1 is a perfect fit'),
-    'resid_deg': ('Residual rms (deg)', 'Phase residual of the fit'),
+    'dev': ('Delay change (ns)', "Each cell is the delay less the set's median and less the antenna's median "
+                                 "over the sets shown"),
+    'delay_rel': ('Delay (ns)', "Each cell is the delay less the set's median over unflagged antennas"),
+    'coherence': ('Coherence', 'Each cell is the fit coherence, where 1 is a perfect fit'),
+    'resid_deg': ('Residual rms (deg)', 'Each cell is the phase residual of the fit'),
 }
 
 

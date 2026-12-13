@@ -622,7 +622,8 @@ if __name__ == '__main__':
     import argparse
 
     cli = argparse.ArgumentParser(description='Add the runs from before the job history existed to it.')
-    cli.add_argument('--backfill', type=Path, required=True, metavar='ROOT', help='Folder of calibration sets (--root)')
+    cli.add_argument('--backfill', type=Path, required=True, metavar='ROOT', help='Folder that holds the '
+                                                                                  'calibration sets (--root)')
     root = cli.parse_args().backfill.expanduser().resolve()
     path = root / HISTORY_NAME
     n = backfill(root, path)

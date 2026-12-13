@@ -143,7 +143,7 @@ def _calibrate_sweep(
     # Each solved channel is saved here until the cal file is written, so a killed run can resume
     partial = Path(outdir) / f'.{aa.name}.partial'
     if reuse and partial.exists():
-        logger.info(f'{aa.name}: resuming, {len(list(partial.glob("*.pkl")))} channels already solved')
+        logger.info(f'{aa.name}: resuming, as {len(list(partial.glob("*.pkl")))} channels are already solved')
     else:
         shutil.rmtree(partial, ignore_errors=True)  # Solved with other options, maybe
     partial.mkdir(parents=True, exist_ok=True)
@@ -189,15 +189,16 @@ def _calibrate_sweep(
             patterns = 'no EEPs'
         else:
             patterns = f'{mccs_eep} EEPs'
-        logger.info(f'{aa.name}: {cal_model} model, leakage {leakage}, {patterns} on {len(aa.f)} channels')
+        logger.info(f'{aa.name}: calibrating {len(aa.f)} channels with the {cal_model} model, leakage {leakage} '
+                    f'and {patterns}')
         if cal_model in MCCS_CAL and not MCCS_CAL[cal_model].get('ignore_eeps'):
             # The solver raises on channels with no EEP within 3 MHz: skip them, so they are zeroed and flagged
             no_eep = eep_missing(aa.f.to_value('MHz'), mccs_eep)
             if no_eep.any():
                 f_no = aa.f.to_value('MHz')[no_eep]
                 logger.warning(
-                    f'{aa.name}: no {mccs_eep} EEP within 3 MHz of {no_eep.sum()} channels '
-                    f'({f_no.min():.1f}-{f_no.max():.1f} MHz), flagged'
+                    f'{aa.name}: {no_eep.sum()} channels ({f_no.min():.1f}-{f_no.max():.1f} MHz) have no {mccs_eep} EEP '
+                    'within 3 MHz and are flagged'
                 )
                 fl = aa.calibration.flagging
                 fl.channel_flags = no_eep if fl.channel_flags is None else fl.channel_flags | no_eep
@@ -213,7 +214,7 @@ def _calibrate_sweep(
             no_scale = ~cal.provenance['suncal']['flux_scale']
             if no_scale.any():
                 logger.warning(
-                    f'{aa.name}: no flux scale (Sun-only gains) in {no_scale.sum()} channels, flagged: '
+                    f'{aa.name}: {no_scale.sum()} channels have no flux scale (Sun-only gains) and are flagged: '
                     f'{np.round(aa.f.to("MHz").value[no_scale], 1).tolist()} MHz'
                 )
             cal.flags.channel.values[no_scale] = True
@@ -420,11 +421,11 @@ def run_stefcal(
                 'Gain plots',
                 lambda: fig(
                     _plot_gains_vs_freq(cals, outdir_path, 'mag'),
-                    'Gain magnitude (correction applied to the data), XX and YY',
+                    'The gain magnitude (the correction applied to the data) is shown for XX and YY.',
                 )
                 + fig(
                     _plot_gains_vs_freq(cals, outdir_path, 'phs'),
-                    'Gain phase relative to a reference antenna, XX and YY',
+                    'The gain phase, relative to a reference antenna, is shown for XX and YY.',
                 ),
             )[0],
         ),
@@ -432,7 +433,7 @@ def run_stefcal(
         ('settings', 'Settings', f'<div class="card"><h2>Runtime arguments</h2>{settings_table}</div>'),
     ]
     index_fn = outdir_path / 'index.html'
-    write_report(index_fn, f'Stefcal Calibration Report: {outdir_path.name}', info, tabs, show_version())
+    write_report(index_fn, f'StefCal calibration report: {outdir_path.name}', info, tabs, show_version())
     write_summary(outdir)
     return index_fn
 
@@ -544,15 +545,16 @@ def write_summary(outdir: str | Path) -> Path | None:
                 [_plot_runs_vs_freq(runs, outdir, k).removesuffix('.png') for k in ('dg', 'mag')],
                 prefix='',
                 captions=[
-                    'StefCal convergence (dG) per channel, flagged channels blank; holography runs have none',
-                    'Median XX/YY gain magnitude over unflagged antennas; Sun-only runs have no flux scale',
+                    'Shows the StefCal convergence (dG) per channel, with flagged channels left blank; '
+                    'holography runs have none',
+                    'Shows the median XX/YY gain magnitude over unflagged antennas; Sun-only runs have no flux scale',
                 ],
             ),
         )[0]
     )
     info = [('Runs', len(runs)), ('Stations', f'{len(stations)}: {", ".join(stations)}')]
     write_report(
-        index_fn, 'Calibration Run Comparison', info, [('compare', 'Comparison', body)], show_version()
+        index_fn, 'Calibration run comparison', info, [('compare', 'Comparison', body)], show_version()
     )
     return index_fn
 
@@ -564,7 +566,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--n-jobs',
         type=int,
         default=4,
-        help='Stations calibrated in parallel; reduced to what fits in free GPU and host memory (per station: '
+        help='Number of stations to calibrate in parallel; it is reduced to what fits in free GPU and host '
+             'memory (per station: '
         '~4 GB RAM, and ~2 GB GPU at NSIDE 128 or ~6 GB at 256, more with EEPs; MCCS models use no GPU)',
     )
     parser.add_argument(
@@ -572,12 +575,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         choices=[16, 32, 64, 128, 256],
         default=128,
-        help='Healpix NSIDE of the sky model; higher is finer but slower',
+        help='HEALPix NSIDE of the sky model; a higher NSIDE is finer but slower',
     )
     parser.add_argument(
         '--reuse-cal',
         action='store_true',
-        help='Resume: keep finished {station}.cal files in the run folder that have every channel of the sweep, '
+        help='Resume the run: keep finished {station}.cal files in the run folder that have every channel of the sweep, '
         'and the channels already solved of unfinished ones (assumes the same options)',
     )
     parser.add_argument(

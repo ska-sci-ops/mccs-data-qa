@@ -1,4 +1,4 @@
-"""compress_reports.py -- tar.gz a set's reports/ directory, leaving out the large data files.
+"""compress_reports.py: pack a set's reports/ directory into a .tar.gz, leaving out the large data files.
 
 zip_folder() zips a folder to a file you name, for the report UI's downloads, without writing into the set.
 """
@@ -47,7 +47,7 @@ def zip_folder(src: str | Path, out: str | Path, arc_root: str | Path | None = N
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('set_dir', help='Set folder containing reports/, e.g. sweeps/set1615_2026-10-18')
+    p.add_argument('set_dir', help='Set folder that holds reports/, e.g. sweeps/set1615_2026-10-18')
     a = p.parse_args()
     out = compress_reports(a.set_dir)
     print(f'{out}: {os.path.getsize(out) / 1e6:.1f} MB')

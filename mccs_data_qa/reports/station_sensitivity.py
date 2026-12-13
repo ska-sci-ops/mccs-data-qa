@@ -1,12 +1,13 @@
 #!/usr/bin/env python
-"""Measure per-station SEFD and A/T from difference images of a two-integration frequency sweep.
+"""Measure each station's SEFD (system equivalent flux density) and A/T (effective area over system
+temperature) from difference images of a two-integration frequency sweep.
 
 Reads the per-channel `{station}.cal` files of a calibration run (run_stefcal.py or holo_suncal.py)
 from --caldir. Channels flagged in the cal are left out. With --delay-caldir, the gain phases are the
 delay model of a delay fit run (delay_fit_report.py) instead, with the amplitudes of --caldir.
 
 Steps (run any subset with --steps):
-    image  Healpix images at t=0 and t=1 and their difference, write `{station}_hpx_*.h5`. Only sens reads
+    image  HEALPix images at t=0 and t=1 and their difference, write `{station}_hpx_*.h5`. Only sens reads
            them; --delete-images deletes each station's once its sens step is done, as they are large.
     check  Noise-injection test of the Stokes I, Q, U, V noise prediction on the first station.
     sens   Element and station SEFD per pol and Stokes I, Q, U, V from the Jones AEP (Sutinjo et al.
@@ -408,7 +409,7 @@ def run_image(aa: ApertureArray, prefix: str, nside: int = NSIDE_SIM):
     """Write calibrated healpix cubes at t=0 and t=1, and their difference."""
     hpx = []
     for t in (0, 1):
-        logger.info(f'[image] {aa.name}: healpix cube at t={t}')
+        logger.info(f'[image] {aa.name}: making the HEALPix cube at t={t}')
         aa.set_idx(t=t)
         hpx.append(aa.imaging.make_healpix(
                 n_side=nside, vis='cal', include_autos=False, channel_range='all'
@@ -439,11 +440,11 @@ def delete_images(prefix: str) -> int:
 
 def run_check(aa: ApertureArray, n_real: int = 10, seed: int = 42, nside: int = NSIDE_SIM):
     """Image thermal noise drawn from the calibrated autos; S / sigma_pred should have unit std at all ZA."""
-    logger.info(f'[check] {aa.name}: noise injection, {n_real} realisations')
+    logger.info(f'[check] {aa.name}: noise injection, {n_real} realizations')
     rng = np.random.default_rng(seed)
     good_ch = np.flatnonzero(~(aa.cal.flags.channel.values | zero_filled_channels(aa.uvx)))
     if not len(good_ch):
-        logger.warning(f'[check] {aa.name}: every channel is flagged in the cal, skipping')
+        logger.warning(f'[check] {aa.name}: every channel is flagged in the cal, so it is skipped')
         return
     with aa.select(f=good_ch[len(good_ch) // 2]):
         n_samp = n_samples(aa)
@@ -750,7 +751,7 @@ def load_sensitivity(outdir: str, stations: list, spike_thr: float, senscalc_tab
             d['i']['st_over_senscalc'] = d['i']['sefd_i_st'] / d['senscalc_sefd_i']
         d['i']['rel_err_pct'] = 100 * d['i']['rel_err']
         logger.info(
-            f'{s}: spike-flagged {flags.sum()} channels at {np.round(d["f_mhz"][flags], 1).tolist()} MHz'
+            f'{s}: spike-flagging {flags.sum()} channels at {np.round(d["f_mhz"][flags], 1).tolist()} MHz'
         )
         dfs[s] = d
     return dfs
@@ -1093,7 +1094,7 @@ def run_html(flist: list, stations: list, outdir: str, args: argparse.Namespace,
         (
             'all',
             'All stations',
-            f'<div class="card"><p class="subtitle">Medians over {ZOOM_ALL_MHZ[0]}&ndash;{ZOOM_ALL_MHZ[1]} MHz, '
+            f'<div class="card"><p class="subtitle">Values are medians over {ZOOM_ALL_MHZ[0]}&ndash;{ZOOM_ALL_MHZ[1]} MHz, '
             f'excluding RFI-flagged bands.</p>{summary_table}</div>'
             + figs(
                 [
@@ -1142,7 +1143,7 @@ def run_html(flist: list, stations: list, outdir: str, args: argparse.Namespace,
             'Settings',
             f'<div class="card"><h2>Runtime arguments</h2>{settings_table}'
             f'<h2>RFI-flagged bands</h2>{rfi_table}'
-            f'<h2>Spike-flagged channels (&gt;{args.spike_thr:g}&sigma; above running median of SEFD<sub>I</sub>)</h2>'
+            f'<h2>Spike-flagged channels (&gt;{args.spike_thr:g}&sigma; above the running median of SEFD<sub>I</sub>)</h2>'
             f'{spike_table}'
             f'<h2>Channels flagged in the cal ({args.caldir}'
             f'{f", delay model {args.delay_caldir}" if args.delay_caldir else ""})</h2>{cal_table}'
@@ -1160,7 +1161,7 @@ def run_html(flist: list, stations: list, outdir: str, args: argparse.Namespace,
         ('UTC start', d0['obs_utc'][0]),
         ('LST start', d0['obs_lst'][0]),
     ]
-    write_report(index_fn, 'Station Sensitivity Report', info, tabs, version)
+    write_report(index_fn, 'Station sensitivity report', info, tabs, version)
     logger.info(f'[html] wrote {index_fn}')
 
 
@@ -1205,12 +1206,12 @@ def process_station(fname: str, key: str, args: argparse.Namespace, first: bool)
 def build_parser() -> argparse.ArgumentParser:
     """Command-line argument parser."""
     p = base_parser(__doc__, outdir='sensitivity')
-    p.add_argument('--caldir', required=True, help='Calibration run folder of {station}.cal files')
+    p.add_argument('--caldir', required=True, help='Calibration run folder that holds the {station}.cal files')
     p.add_argument(
         '--delay-caldir',
         default=None,
-        help='Delay fit run folder of {station}_delay.cal files: use its delay-model phases with the gain '
-        'amplitudes of --caldir',
+        help='Delay fit run folder that holds the {station}_delay.cal files; its delay-model phases are used with '
+        'the gain amplitudes of --caldir',
     )
     p.add_argument('--steps', nargs='+', choices=STEPS, default=STEPS, help='Steps to run, in order')
     p.add_argument(
@@ -1223,7 +1224,7 @@ def build_parser() -> argparse.ArgumentParser:
         '--n-jobs',
         type=int,
         default=4,
-        help='Stations processed in parallel; reduced to what fits in free GPU and host memory '
+        help='Number of stations to process in parallel; it is reduced to what fits in free GPU and host memory '
         '(per station: ~2 GB GPU and ~9 GB RAM at NSIDE 128, ~6 GB GPU and ~26 GB RAM at NSIDE 256)',
     )
     p.add_argument(
@@ -1240,10 +1241,10 @@ def build_parser() -> argparse.ArgumentParser:
         'large; a later sens-only run then needs the image step again',
     )
     p.add_argument(
-        '--zoom-ymin', type=float, default=500, help='Lower y-limit floor for zoomed SEFD_I plots (Jy)'
+        '--zoom-ymin', type=float, default=500, help='Lowest y-limit to use for the zoomed SEFD_I plots (Jy)'
     )
     p.add_argument(
-        '--zoom-ymax', type=float, default=4500, help='Upper y-limit cap for zoomed SEFD_I plots (Jy)'
+        '--zoom-ymax', type=float, default=4500, help='Highest y-limit to use for the zoomed SEFD_I plots (Jy)'
     )
     p.add_argument(
         '--spike-thr', type=float, default=5, help='Flag SEFD_I spikes above this many robust sigma (plot/html)'
@@ -1253,9 +1254,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         choices=[16, 32, 64, 128, 256],
         default=NSIDE_SIM,
-        help='Healpix NSIDE of the images and AEP sampling; higher is finer but slower and larger',
+        help='HEALPix NSIDE of the images and AEP sampling; a higher NSIDE is finer but slower and larger',
     )
-    p.add_argument('--plot-chan', type=int, default=150, help='Channel index for the rho / SEFD_I maps')
+    p.add_argument('--plot-chan', type=int, default=150, help='Channel index at which to draw the rho / SEFD_I maps')
     p.add_argument(
         '--senscalc-table',
         default=None,
@@ -1285,7 +1286,7 @@ def main():
         raise ValueError(f'Difference images need two integrations per channel; {single} have one')
     unknown = set(args.flag) - set(keys)
     if unknown:
-        raise ValueError(f'Flagged stations not in file list: {sorted(unknown)}')
+        raise ValueError(f'These flagged stations are not in the file list: {sorted(unknown)}')
     flist = [f for f, k in zip(flist, keys, strict=True) if k not in args.flag]
     stations = [k for k in keys if k not in args.flag]
     if not stations:

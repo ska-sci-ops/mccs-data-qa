@@ -124,7 +124,7 @@ def limit_workers(
         user_fraction = os.environ.get('XLA_PYTHON_CLIENT_MEM_FRACTION')
         if user_fraction is not None and user_fraction != _fraction_set:
             pool = float(user_fraction) * total
-            logger.info(f'GPU pool per worker {pool:.1f} GiB, from XLA_PYTHON_CLIENT_MEM_FRACTION')
+            logger.info(f'Each worker gets a GPU pool of {pool:.1f} GiB, from XLA_PYTHON_CLIENT_MEM_FRACTION')
         else:
             pool = max(gpu_gib, MIN_POOL_GIB)
             _fraction_set = f'{pool / total:.4f}'
@@ -140,12 +140,12 @@ def limit_workers(
             )
         if fit < n:
             logger.warning(
-                f'GPU: {n} workers x {per_worker:.1f} GiB would not fit in {free:.1f} GiB free '
+                f'GPU: {n} workers × {per_worker:.1f} GiB would not fit in {free:.1f} GiB free '
                 f'(keeping {gpu_reserve_gib:.1f} GiB); running {fit}'
             )
             n = fit
         logger.info(
-            f'GPU: {n} workers x {per_worker:.1f} GiB of {free:.1f} GiB free ({total:.1f} GiB total), '
+            f'GPU: {n} workers × {per_worker:.1f} GiB fit in {free:.1f} GiB free ({total:.1f} GiB total), '
             f'keeping {gpu_reserve_gib:.1f} GiB'
         )
 
@@ -154,12 +154,12 @@ def limit_workers(
         fit = int((ram - ram_reserve_gib) // ram_gib)
         if fit < 1:
             raise InsufficientMemory(
-                f'{ram:.1f} GiB RAM available; one worker needs {ram_gib:.1f} GiB plus {ram_reserve_gib:.1f} GiB '
+                f'{ram:.1f} GiB of RAM is available; one worker needs {ram_gib:.1f} GiB plus {ram_reserve_gib:.1f} GiB '
                 'kept free'
             )
         if fit < n:
             logger.warning(
-                f'RAM: {n} workers x {ram_gib:.1f} GiB would not fit in {ram:.1f} GiB; running {fit}'
+                f'RAM: {n} workers × {ram_gib:.1f} GiB would not fit in {ram:.1f} GiB; running {fit}'
             )
             n = fit
     return n

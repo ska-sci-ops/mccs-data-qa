@@ -1,4 +1,4 @@
-""" convert_set.py -- convert every sweep in a calibration set (by Set ID) to UVX, or one of its observations on its
+"""convert_set.py: convert every sweep in a calibration set (by Set ID) to UVX, or one of its observations on its
 own as a run (--obs). """
 
 import argparse
@@ -29,7 +29,7 @@ def get_eb(daq_dir, eb_id, n_expected):
     n_files = len(glob.glob(f"{dirpath}/correlation*.hdf5"))
     allowed = parse_n_expected(n_expected)
     if allowed and n_files not in allowed:
-        raise RuntimeError(f"Wrong number of files: {n_files} / {','.join(map(str, allowed))}")
+        raise RuntimeError(f"The EB has the wrong number of files: {n_files} / {','.join(map(str, allowed))}")
     return dirpath
 
 
@@ -47,7 +47,7 @@ def convert(daq_dir, eb_id, out_dir, n_expected, quantise=None):
         except (AttributeError, IndexError, KeyError, OSError):
             continue
     else:
-        raise RuntimeError(f"No readable correlation files in {dirpath}")
+        raise RuntimeError(f"There are no readable correlation files in {dirpath}")
     fn_out = f"{out_dir}/{eb_id}_{station_id}_sweep.uvx"
     # pattern: EB dirs can hold other DAQ HDF5 files (no 'root' group) alongside the correlation files
     hdf5_sweep_to_uvx(dirpath, fn_out, telescope_name=station_id, pattern='correlation*',
@@ -67,16 +67,19 @@ def write_set_yaml(out_dir, set_id, s_all, filelist, args, argv):
 def add_quantise_arg(p):
     # quantise=None is lossless zstd; a step (in thermal-noise sigma) stores crosses as int16 (lossy)
     p.add_argument('--lossy', '--quantise', dest='quantise', type=float, nargs='?', const=0.5, default=None,
-                   metavar='STEP', help="lossy: quantise crosses to STEP x thermal noise (default step 0.5, ~4x smaller)")
+                   metavar='STEP',
+                   help="lossy: quantize the cross-correlations in steps of STEP × the thermal noise "
+                   "(default step 0.5; ~4× smaller)")
 
 
 def main_eb():
     """ mccs-convert-eb: convert a single EB (an EB directory, or an EB ID under --daq-dir) to UVX. """
     p = argparse.ArgumentParser(description=main_eb.__doc__)
-    p.add_argument('eb', help="EB directory (e.g. daq-data/eb-...) or EB ID")
+    p.add_argument('eb', help="EB directory (e.g. daq-data/eb-...) or EB ID to convert")
     p.add_argument('--daq-dir', default='/home/jovyan/daq-data', help="where to look up a bare EB ID")
     p.add_argument('--out-dir', default='.')
-    p.add_argument('--n-expected', default=None, help="fail unless the EB has this many correlation files (comma-separated list allowed)")
+    p.add_argument('--n-expected', default=None, help="fail unless the EB has this many correlation files (a "
+                                                      "comma-separated list is allowed)")
     add_quantise_arg(p)
     a = p.parse_args()
 
@@ -112,16 +115,17 @@ def obs_folder(out_dir, set_id, date, station, n_obs):
 
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('set_id', type=int, help="Set ID from calibration_sets.xlsx")
+    p.add_argument('set_id', type=int, help="Set ID to convert, from calibration_sets.xlsx")
     p.add_argument('--xlsx', default='db/calibration_sets.xlsx')
     p.add_argument('--daq-dir', default='/home/jovyan/daq-data')
     p.add_argument('--out-dir', default='sweeps')
-    p.add_argument('--n-expected', default='321,385', help="expected correlation files per EB (comma-separated list allowed)")
+    p.add_argument('--n-expected', default='321,385', help="number of correlation files each EB should have (a "
+                                                           "comma-separated list is allowed)")
     p.add_argument('--include-failed', action='store_true', help="also convert observations flagged FAILED")
     p.add_argument('--obs', default=None, metavar='OBSERVATION_ID',
                    help="convert only this observation of the set, on its own, as a run (see run_folder())")
     p.add_argument('--station', default=None,
-                   help="with --obs: the observation's station, where one observation ID covers several")
+                   help="with --obs: the observation's station, needed where one observation ID covers several")
     p.add_argument('--list', action='store_true', help="show the set's observations and exit")
     add_quantise_arg(p)
     return p
@@ -133,7 +137,7 @@ def main():
     det = pd.read_excel(a.xlsx, sheet_name='Set Details')
     s = det[det['Set ID'] == a.set_id]
     if s.empty:
-        sys.exit(f"Set ID {a.set_id} not found. Valid: {det['Set ID'].min()}-{det['Set ID'].max()}")
+        sys.exit(f"Set ID {a.set_id} was not found; valid IDs are {det['Set ID'].min()}-{det['Set ID'].max()}")
 
     cols = [c for c in ('Station ID', 'Observation ID', 'UTC Start', 'n_files', 'Status') if c in s]
     print(s[cols].to_string(index=False))

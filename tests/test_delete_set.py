@@ -101,5 +101,5 @@ def test_reports_unavailable_without_uvx(root):
     s = make_set(root / 'set_a')
     assert 'UVX' not in calsets.unavailable(s, 'quicklook')
     calsets.delete_uvx(s)
-    assert calsets.unavailable(s, 'quicklook').startswith('No UVX files')
+    assert calsets.unavailable(s, 'quicklook').startswith('The set has no UVX files')
     assert 'UVX' not in calsets.unavailable(s, 'delay_compare')  # Reads cal files only

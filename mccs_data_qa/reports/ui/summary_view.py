@@ -121,7 +121,7 @@ def summary_view(s: Path, stations: list[str], open_report: Callable[[Path], Non
             open_report(rep / ('delay_fit' if rep_name == 'delay_fit' else folder))
 
     with ui.row().classes('w-full items-center gap-2'):
-        ui.label('Per station, from the reports run on the set').classes('text-grey-8')
+        ui.label('Shows each station\'s results from the reports run on the set').classes('text-grey-8')
         ui.space()
         cal_pick = ui.select([], label='Calibration run', on_change=lambda e: pick('cal', e.value)).props(
             'dense outlined options-dense'

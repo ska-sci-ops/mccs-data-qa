@@ -75,24 +75,25 @@ DAY_ONLY = ['holo_suncal']  # Need the Sun up
 TWO_INTEGRATIONS = ['sensitivity']  # Need two integrations per channel, for difference images
 # Report name: (icon, title, one-line description) for its card
 INFO = {
-    'quicklook': ('visibility', 'Quicklook', 'Calibrates one channel; all-sky images and station comparison.'),
-    'calibration': ('tune', 'Calibration', 'Stefcal on every channel; writes the {station}.cal files.'),
+    'quicklook': ('visibility', 'Quicklook', 'Calibrates one channel, then makes all-sky images and compares the stations.'),
+    'calibration': ('tune', 'Calibration', 'Calibrates every channel with StefCal and writes the {station}.cal files.'),
     'delay_fit': ('timeline', 'Delay fit', 'Fits delays to the gain phases of the calibration runs.'),
     'delay_compare': (
         'compare',
         'Delay comparison',
-        'Plots the delay fits of the picked calibration runs against each other; fits any without one first.',
+        'Plots the delay fits of the picked calibration runs against each other, fitting any run that has none first.',
     ),
     'holo_suncal': (
         'wb_sunny',
         'Sun holography',
-        'Self-holography on the Sun; a run in the calibration summary.',
+        'Calibrates on the Sun by self-holography and adds the run to the calibration summary.',
     ),
-    'sensitivity': ('speed', 'Sensitivity', 'SEFD and A/T from difference images; needs two integrations.'),
+    'sensitivity': ('speed', 'Sensitivity', 'Measures SEFD and A/T from difference images, so it needs two '
+                                            'integrations per channel.'),
     'diagnose': (
         'troubleshoot',
         'Diagnose',
-        'Checks every antenna for faults and lists the suspects; a calibration run adds delay checks.',
+        'Checks every antenna for faults and lists the suspects. A calibration run adds delay checks.',
     ),
 }
 SET_ARGS = ('datadir', 'eb', 'outdir', 'caldir', 'delay_caldir', 'fitdir', 'db')  # Filled in from the selected set
@@ -118,10 +119,10 @@ ONLY_WHEN = {'cal_model': CAL_MODEL_ONLY}
 # Form select labels, by field and choice
 CHOICE_LABELS = {
     'cal_model': {
-        'sun+sky': 'low-uv: diffuse sky + sun (extended)',
+        'sun+sky': 'low-uv: diffuse sky + Sun (extended)',
         'sky': 'low-uv: diffuse sky',
-        'sun': 'low-uv: sun (point source)',
-        'sun-ext': 'low-uv: sun (extended)',
+        'sun': 'low-uv: Sun (point source)',
+        'sun-ext': 'low-uv: Sun (extended)',
         'mccs-gsm': 'MCCS cal: GSM (GSM + point Sun, EEPs)',
         'mccs-sun': 'MCCS cal: SUN (point Sun, EEPs)',
         'mccs-sunfast': 'MCCS cal: SUN_FAST (point Sun, no EEPs)',
@@ -258,7 +259,7 @@ def form_argv(fields: list[Field], values: dict) -> list[str]:
 def form_error(setdir: Path, name: str, argv: list[str], caldirs: list[Path]) -> str:
     """argparse's error for a report's argv with the set's arguments added, as the queue will run it, or ''."""
     if name == 'delay_fit' and not caldirs:
-        return 'no calibration run to fit'
+        return 'there is no calibration run to fit'
     if name == 'delay_compare' and len(caldirs) < 2:
         return 'pick two or more calibration runs to compare'
     if name in FITS_CAL and (failed := [d.name for d in caldirs if failed_cal(d)]):
@@ -696,21 +697,21 @@ def is_daytime(setdir: Path) -> bool | None:
 def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
     """Why a report can't be run or queued on a set with these form values, or '' if it can."""
     if name in SCRIPTS and name not in FITS_CAL and uvx_deleted(setdir):  # Delay fits read cal files only
-        return 'No UVX files: convert the set again from Browse sets.'
+        return 'The set has no UVX files: convert it again from Browse sets.'
     n = n_integrations(setdir) if name in TWO_INTEGRATIONS else None
     if n is not None and n < 2:
-        return 'One integration per channel: needs two for difference images.'
+        return 'The set has one integration per channel, but difference images need two.'
     if name in NEEDS_CAL and not cal_coming(setdir):
-        return 'Needs a calibration run: run Calibration or Sun holography first.'
+        return 'This needs a calibration run: run Calibration or Sun holography first.'
     if name == 'delay_compare' and len(fit_runs(setdir)) < 2:
-        return 'Needs two or more calibration runs to compare.'
+        return 'This needs two or more calibration runs to compare.'
     if name in DAY_ONLY and is_daytime(setdir) is False:
-        return 'Night-time data: needs the Sun up.'
+        return 'The data were taken at night, and this needs the Sun up.'
     if values and 'cal_model' in values:
         from mccs_data_qa.reports.report import SUN_ONLY_MODELS, cal_args_problem
 
         if values['cal_model'] in SUN_ONLY_MODELS and is_daytime(setdir) is False:
-            return 'Night-time data: a Sun-only cal needs the Sun up.'
+            return 'The data were taken at night, and a Sun-only cal needs the Sun up.'
         return cal_args_problem(
             values['cal_model'],
             values['leakage'],
@@ -724,7 +725,10 @@ def unavailable(setdir: Path, name: str, values: dict | None = None) -> str:
 def cal_warning(setdir: Path, values: dict) -> str:
     """A warning about form values that can run on a set but probably shouldn't, or ''."""
     if values.get('cal_model') == 'sky' and is_daytime(setdir):
-        return 'Daytime data: the Sun is up but not in the sky model. low-uv: diffuse sky + sun (extended) includes it.'
+        return (
+            'The data were taken by day, so the Sun is up, but it is not in the sky model. '
+            'low-uv: diffuse sky + Sun (extended) includes it.'
+        )
     return ''
 
 
@@ -856,14 +860,14 @@ def batch_state(setdir: Path, name: str, values: dict, cal_names: list[str]) -> 
     busy = REPORTS.position(d) or (d in REPORTS.runs and REPORTS.runs[d].live) or busy_elsewhere(d)
     reason = (
         unavailable(setdir, name, values)
-        or ('No calibration run picked.' if name in NEEDS_CAL and not cal_names else '')
+        or ('No calibration run is picked.' if name in NEEDS_CAL and not cal_names else '')
         or ('Every calibration run has a delay fit.' if cal_names == [FIT_NEW] and not paths else '')
-        or ('No calibration run to read.' if every and not paths else '')
+        or ('There is no calibration run to read.' if every and not paths else '')
         or ('Pick two or more calibration runs.' if name == 'delay_compare' and len(paths or cal_names) < 2 else '')
-        or (f'No calibration run {", ".join(missing)}.' if missing else '')
+        or (f'The set has no calibration run {", ".join(missing)}.' if missing else '')
         or (f'Calibration run {", ".join(failed)} failed QA.' if failed else '')
         or (f'Calibration run {", ".join(cut)} did not finish.' if cut else '')
-        or ('Already queued or running.' if busy else '')
+        or ('It is already queued or running.' if busy else '')
     )
     # Fit new only adds the new runs' fits to the delay fit page
     overwrites = has_report(d) and cal_names != [FIT_NEW]
@@ -1178,7 +1182,7 @@ def set_disk_state(d: Path) -> dict:
         tip = ', '.join(x for x in (by_line(mark), mark.get('note')) if x)
         st |= {
             'qa': mark.get('status') or 'unreviewed',
-            'qa_tip': tip or 'Not reviewed yet: click to open the set and mark it',
+            'qa_tip': tip or 'Nobody has reviewed it yet: click to open the set and mark it',
             'reports': [n for n in SCRIPTS if report_ran(d, n)],
         }
     return st

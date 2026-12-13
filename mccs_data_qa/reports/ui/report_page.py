@@ -150,7 +150,7 @@ class ReportPage:
     search_placeholder = 'Search: a name'
     no_item_text = 'Select an item from the folder panel.'
     no_tasks_text = 'Select an item to run reports on it.'
-    queue_tip = 'Running, queued and recently completed jobs'  # Of the Queue menu button
+    queue_tip = 'Shows the running, queued and recently completed jobs'  # Of the Queue menu button
     labels: dict = {}  # Select labels of the forms, {dest: {choice: label}}
     only_when: dict = {}  # Form fields that apply only for some values of another (argparse_form.hidden_dests())
 
@@ -993,7 +993,7 @@ class ReportPage:
         path = r.report() if r else None
         if path is None:
             noun = self.items_noun.removesuffix('s')
-            ui.label('No report (index.html) in this run yet.' if r else f'No reports for this {noun} yet.')
+            ui.label('This run has no report (index.html) yet.' if r else f'There are no reports for this {noun} yet.')
             return
         if notice := self.report_notice(r):
             ui.label(notice).classes('text-xs text-orange-9')
@@ -1017,7 +1017,7 @@ class ReportPage:
                 'Download run', icon='folder_zip',
                 on_click=lambda: download_zip(r.dir, name, item.parent, RUN_EXCLUDE_EXT, self.run_name(r.dir)),
             ).props('flat dense no-caps').tooltip(
-                f'Every file below as a zip, less the large data files ({", ".join(RUN_EXCLUDE_EXT)})'
+                f'Downloads every file below as a zip, less the large data files ({", ".join(RUN_EXCLUDE_EXT)})'
             )
         for p in sorted(r.dir.rglob('*')) if r else []:
             if p.is_file():
@@ -1070,7 +1070,7 @@ class ReportPage:
 
     def show(self, r: Run | None, tab=None):
         if r is None:
-            ui.notify('Not run from the UI yet')
+            ui.notify('It has not been run from the UI yet')
             return
         self.set_run(r)
         self.tabs.set_value(tab or (self.t_report if r.status == 'done' else self.t_log))

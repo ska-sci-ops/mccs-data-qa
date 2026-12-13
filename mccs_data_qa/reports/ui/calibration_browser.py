@@ -139,7 +139,7 @@ async def sets_page():
         d = Path(row['folder'])
         conv = convert_dir(d)
         if row['action'] == 'missing':
-            ui.notify(f'Set {row["set_id"]} is no longer on disk: nothing to convert')
+            ui.notify(f'Set {row["set_id"]} is no longer on disk, so there is nothing to convert')
             return
         if row['action'] == 'running' or row['action'].startswith('queued'):
             show_tool(conv)
@@ -172,7 +172,7 @@ async def sets_page():
             ui.notify('A database update is already running or queued')
             return
         if not (spider['new'] or spider['check']):
-            ui.notify('Nothing to update: tick Spider new folders or Update file availability')
+            ui.notify('There is nothing to update: tick Spider new folders or Update file availability')
             return
         argv = [str(STATE['daq_dir']), f'--outdir={db}', '--analyse']
         argv += ['--no-spider'] * (not spider['new']) + ['--no-check-exists'] * (not spider['check'])
@@ -195,7 +195,7 @@ async def sets_page():
         picked = sorted((by_id.get(r.get('set_id')) or r for r in view['picked']), key=lambda r: r['set_id'])
         ok = [r for r in picked if (Path(r['folder']) / SET_YAML).exists()]
         if len(ok) < len(picked):
-            ui.notify(f'{len(picked) - len(ok)} of the ticked sets are not converted: left out')
+            ui.notify(f'{len(picked) - len(ok)} of the ticked sets are not converted, so they are left out')
         if not ok:
             return
         await compare_dialog([Path(r['folder']) for r in ok])
@@ -275,7 +275,7 @@ async def sets_page():
     with ui.column().classes('w-full gap-3'):
         with ui.row().classes('w-full items-center gap-2'):
             search = (
-                ui.input(placeholder='Search all columns: a station, date, Night, FAILED...')
+                ui.input(placeholder='Search all columns for a station, date, Night, FAILED…')
                 .props('dense outlined clearable')
                 .classes('w-96')
             )
@@ -302,7 +302,7 @@ async def sets_page():
             with ui.button('Convert options', icon='tune').props('flat dense no-caps'):
                 with ui.menu().classes('p-3 w-96'), ui.column().classes('w-full gap-1'):
                     ui.label('mccs-convert-set options').classes('eyebrow')
-                    ui.label("Used by every set's Convert button.").classes('text-xs text-grey-7')
+                    ui.label("Every set's Convert button uses these options.").classes('text-xs text-grey-7')
                     options_form(fields, values)
             with ui.button('Update database', icon='cloud_sync').props('unelevated dense no-caps'):
                 with ui.menu().classes('p-3 w-96') as db_menu, ui.column().classes('w-full gap-1'):
@@ -323,7 +323,7 @@ async def sets_page():
                     ui.button(
                         'Update now', icon='play_arrow', on_click=lambda: (db_menu.close(), update_db())
                     ).props('unelevated no-caps')
-        empty = ui.label(f'No {xlsx} yet: run Update database to build it.').classes('text-orange-9')
+        empty = ui.label(f'There is no {xlsx} yet: run Update database to build it.').classes('text-orange-9')
         empty.set_visibility(not xlsx.exists())
         grid = ui.aggrid(
             {

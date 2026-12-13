@@ -1,4 +1,4 @@
-""" organize_sweeps.py -- move loose eb-* sweep files into set_<UTC date>_<LST>/ folders (run_... for a single-station
+"""organize_sweeps.py: move loose eb-* sweep files into set_<UTC date>_<LST>/ folders (run_... for a single-station
 run; convert_set.set_folder), adding calibration_set.yaml where missing. """
 
 import argparse
@@ -25,7 +25,7 @@ def main():
         eb_id = name.split('_s')[0]
         if not name.startswith('eb-') or eb_id not in by_eb.index:
             if name.startswith('eb-'):
-                print(f"SKIP {name}: not in sheet")
+                print(f"SKIP {name}: it is not in the sheet")
             continue
         r = by_eb.loc[eb_id]
         dst_dir = set_folder(a.sweeps_dir, r['Set ID'], r['Date (UTC)'], single=n_obs[r['Set ID']] == 1)

@@ -189,13 +189,14 @@ async def coverage_page():
         with ui.row().classes('w-full no-wrap gap-4'):
             with ui.card().classes('w-3/5'):
                 ui.label('Sets by date and LST').classes('text-subtitle1')
-                ui.label('Click a set to open it: on Reports if converted, else where it can be converted').classes(
+                ui.label('Click a set to open it: on Reports if converted, otherwise where it can be converted').classes(
                     'text-xs text-grey-7')
                 ui.echart(set_map_options(data['sets'], colors),
                           on_point_click=lambda e: open_set(int(e.name))).classes('w-full').style('height: 420px')
             with ui.card().classes('grow'):
                 ui.label('Sweeps per LST hour').classes('text-subtitle1')
-                ui.label('Successful sweeps by day and night (AWST), and failed ones').classes('text-xs text-grey-7')
+                ui.label('Shows the successful sweeps by day and night (AWST), and the failed ones').classes(
+                    'text-xs text-grey-7')
                 ui.echart(hist_options(data['hist'], colors)).classes('w-full').style('height: 420px')
 
     @ui.refreshable
@@ -246,7 +247,7 @@ async def coverage_page():
 
     with ui.column().classes('w-full gap-3'):
         with ui.row().classes('w-full items-center gap-2'):
-            tip = 'UTC date of the sweeps, both ends included; blank for no limit'
+            tip = 'Limits the sweeps to these UTC dates, both ends included; leave it blank for no limit'
             ui.input('From', on_change=lambda e: set_filter(start=e.value or None)).props(
                 'type=date dense outlined clearable stack-label').classes('w-40').tooltip(tip)
             ui.input('To', on_change=lambda e: set_filter(end=e.value or None)).props(
@@ -260,7 +261,7 @@ async def coverage_page():
             spinner = ui.spinner(size='sm')
             summary = ui.label('Loading…' if csv.exists() else '').classes('text-xs text-grey-7')
         if not csv.exists():
-            ui.label(f'No {csv} yet: run Update database on the Browse sets page.').classes('text-orange-9')
+            ui.label(f'There is no {csv} yet: run Update database on the Browse sets page.').classes('text-orange-9')
         charts()
         with ui.card().classes('w-full'):
             with ui.row().classes('w-full items-center gap-2'):

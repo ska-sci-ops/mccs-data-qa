@@ -50,8 +50,8 @@ _ENV = Environment(loader=FileSystemLoader(Path(__file__).parent), trim_blocks=T
 _SUNCAL_ARGS = ('sun_fwhm', 'n_flux_iter', 'min_gsm_snr', 'min_sun_alt')
 _SUNCAL_DEFAULTS = {k: inspect.signature(suncal).parameters[k].default for k in _SUNCAL_ARGS}
 _SUNCAL_HELP = {
-    'sun_fwhm': (float, 'FWHM of the Gaussian Sun model (deg)'),
-    'n_flux_iter': (int, 'Maximum suncal Sun flux fits'),
+    'sun_fwhm': (float, 'FWHM (deg) of the Gaussian that models the Sun'),
+    'n_flux_iter': (int, 'Maximum number of Sun flux fits that suncal makes'),
     'min_gsm_snr': (float, 'GSM detection S/N needed for suncal to determine the Sun flux'),
     'min_sun_alt': (float, 'Sun elevation (deg) below which suncal calibrates against the sky model only'),
 }
@@ -101,9 +101,9 @@ def input_parser(description: str, outdir: str, static_flags: bool = True) -> ar
     """
     p = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     io = p.add_argument_group('input and output')
-    io.add_argument('--datadir', required=True, help='Folder of UVX station files')
-    io.add_argument('--eb', default='eb-t0001-20260505-0000*', help='Glob pattern for station files')
-    io.add_argument('--outdir', default=outdir, help='Output directory for the report')
+    io.add_argument('--datadir', required=True, help='Folder that holds the UVX station files')
+    io.add_argument('--eb', default='eb-t0001-20260505-0000*', help='Glob pattern that selects the station files')
+    io.add_argument('--outdir', default=outdir, help='Directory to write the report to')
     io.add_argument('--stations', default='all', help="Stations to use: 'all', or names, e.g. 's8-1, s8-2'")
     if static_flags:
         p.add_argument(
@@ -135,7 +135,7 @@ def base_parser(
     if sigma_thr is None:
         cal.add_argument(
             '--sky-model', choices=SKY_MODELS, default='gsm16',
-            help='Diffuse sky model, also the flux reference (mckay25: above 60 MHz only)',
+            help='Diffuse sky model, which also sets the flux reference (mckay25 works above 60 MHz only)',
         )
         return p
     p.add_argument(
@@ -148,12 +148,13 @@ def base_parser(
         '--cal-model',
         choices=CAL_MODELS + (tuple(MCCS_CAL) if mccs else ()),
         default='sun+sky',
-        help='sun+sky: the diffuse sky plus the Sun as an extended source when it is up (suncal); sky: the '
+        help='Model to calibrate against. sun+sky: the diffuse sky plus the Sun as an extended source when it '
+             'is up (suncal); sky: the '
         'diffuse sky only; sun: the Sun only, as a point source (no flux scale); sun-ext: the Sun only, as a '
         'Gaussian of --sun-fwhm (no flux scale)'
         + (
             '; mccs-gsm, mccs-sun, mccs-sunfast: the MCCS station calibration solver with the SFT GSM, SUN and '
-            'SUN_FAST settings (--leakage solve: polarised solve; --beam and --sky-model not used; GSM and SUN '
+            'SUN_FAST settings (--leakage solve: polarized solve; --beam and --sky-model are not used; GSM and SUN '
             'need EEPs, see --mccs-eep)'
             if mccs
             else ''
@@ -161,19 +162,20 @@ def base_parser(
     )
     cal.add_argument(
         '--sky-model', choices=SKY_MODELS, default='gsm16',
-        help='Diffuse sky model, also the flux reference (mckay25: above 60 MHz only)',
+        help='Diffuse sky model, which also sets the flux reference (mckay25 works above 60 MHz only)',
     )
     cal.add_argument(
         '--leakage',
         choices=LEAKAGE,
         default='solve',
-        help='solve: full 2x2 Jones gains, with XY/YX leakage; none: diagonal X and Y gains only',
+        help='Whether to solve for leakage. solve: full 2×2 Jones gains, with XY/YX leakage; none: diagonal X '
+             'and Y gains only',
     )
     cal.add_argument(
         '--beam',
         choices=list(BEAMS),
         default='aep-harp',
-        help='Element pattern for the sky model and its EM model: aep: average, packaged; eep: per-antenna '
+        help='Element pattern and EM model to use for the sky model. aep: average, packaged; eep: per-antenna '
         f'embedded, from ${EEP_DIR_ENV} ({os.environ.get(EEP_DIR_ENV, "unset")})',
     )
     cal.add_argument(
@@ -182,17 +184,17 @@ def base_parser(
         default=None,
         help='Leave out baselines shorter than this (m) from StefCal, where the unmodelled diffuse sky '
         f'dominates a Sun-only model. 0 uses every baseline. Default: {SUN_MIN_BASELINE:g} for sun and '
-        'sun-ext, 0 for sky. Not for sun+sky or the MCCS models',
+        'sun-ext, 0 for sky. It does not apply to sun+sky or the MCCS models',
     )
     if mccs:
         cal.add_argument(
             '--mccs-eep',
             choices=list(MCCS_EEPS),
             default='regular',
-            help='EEPs for mccs-gsm and mccs-sun: regular: the solver\'s npz files from $EEP_PATH '
+            help='EEPs to use for mccs-gsm and mccs-sun. regular: the solver\'s npz files from $EEP_PATH '
             f'({os.environ.get("EEP_PATH", "unset")}); compressed-<name>: spherical-harmonic <name>.h5, '
             f'gridded-<name>: gridded <name>_grid.h5, both from ${EEP_DIR_ENV} ({os.environ.get(EEP_DIR_ENV, "unset")}). '
-            'HEALPix EEP files are for --beam only',
+            'HEALPix EEP files work with --beam only',
         )
     add_suncal_args(cal)
     return p
@@ -264,11 +266,12 @@ def drop_repeated_stations(files: list[str], select=None) -> list[str]:
         by_name.setdefault(uvx.name, []).append((fn, uvx.timestamps[0].unix))
     if select is not None:
         if missing := sorted(select - set(by_name), key=station_key):
-            raise ValueError(f'Stations not in the files: {missing}; found {sorted(by_name, key=station_key)}')
+            raise ValueError(f'These stations are not in the files: {missing}; the files hold '
+                             f'{sorted(by_name, key=station_key)}')
         by_name = {n: v for n, v in by_name.items() if n in select}
     too_many = {n: [os.path.basename(fn) for fn, _ in v] for n, v in by_name.items() if len(v) > 2}
     if too_many:
-        raise ValueError(f'Stations with more than two files, narrow --eb to select one scan: {too_many}')
+        raise ValueError(f'These stations have more than two files (narrow --eb to select one scan): {too_many}')
 
     singles = [v[0][1] for v in by_name.values() if len(v) == 1]
     t_ref = np.mean(singles or [t for v in by_name.values() for _, t in v])
@@ -318,7 +321,7 @@ def parse_flag_freqs(parser: argparse.ArgumentParser, s: str) -> list:
     try:
         return parse_freq_ranges(s)
     except ValueError:
-        parser.error(f'Cannot parse --flag-freqs {s!r}, expected increasing ranges, e.g. 87.5-108,137-138')
+        parser.error(f'Cannot parse --flag-freqs {s!r}: give increasing ranges, e.g. 87.5-108,137-138')
 
 
 def holo_run(eep: str | None = 'none') -> str:
@@ -691,7 +694,7 @@ def bad_channel_times(uvx, tol_s: float = CHANNEL_TIME_TOL_S) -> np.ndarray:
     bad = np.abs(t - t_fit) > tol_s
     if bad.any():
         logger.warning(
-            f'{uvx.name}: {bad.sum()} channel(s) with bad timestamps, off the sweep time step by '
+            f'{uvx.name}: {bad.sum()} channel(s) have bad timestamps, off the sweep time step by '
             f'{np.round(t[bad] - t_fit[bad]).astype(int).tolist()} s: channels {np.flatnonzero(bad).tolist()}'
         )
     return bad
@@ -711,7 +714,7 @@ def zero_filled_channels(uvx) -> np.ndarray:
     bad = np.zeros(uvx.data.sizes['frequency'], dtype=bool)
     bad[np.asarray(uvx.provenance.get('flagged_channels', []), dtype=int)] = True
     if bad.any():
-        logger.warning(f'{uvx.name}: {bad.sum()} zero-filled channel(s), flagged: {np.flatnonzero(bad).tolist()}')
+        logger.warning(f'{uvx.name}: {bad.sum()} zero-filled channel(s) are flagged: {np.flatnonzero(bad).tolist()}')
     return bad
 
 

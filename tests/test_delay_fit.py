@@ -117,4 +117,4 @@ def test_other_ref_ant_matches_fit_delays():
 def test_residual_caption():
     assert 'station mean' in _residual_caption('s8-1', MEAN_REF_LABEL)
     assert 'reference antenna (a0)' in _residual_caption('s8-1', 'a0')
-    assert _residual_caption('s8-1', None).endswith('channels blank.')
+    assert _residual_caption('s8-1', None).endswith('channels are blank.')

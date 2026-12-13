@@ -205,24 +205,26 @@ def queue_views(show_report, show_tool) -> list[QueueView]:
     ]
 
 
-QUEUE_TIP = 'Running, queued and recently completed reports, conversions and database updates'
+QUEUE_TIP = 'Shows the running, queued and recently completed reports, conversions and database updates'
 
 # The UI's pages, {URL relative to the report page: (button text, icon, tooltip)}, in header order: pages in a MENUS
 # entry show in that menu, where its first page is; the Queue menu goes after QUEUE_AFTER
 PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
     'sets/': ('Browse sets', 'table_view', 'Browse, convert and update the calibration sets'),
-    'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv); convert a '
+    'observations/': ('Observation log', 'list_alt', 'Lists every observation mccs-spider found (latest.csv), '
+                                                     'and converts a '
                       'sweep on its own as a run'),
-    'health/': ('Station health', 'monitor_heart', "Diagnose's antenna grades across sets: what fails, and since when"),
-    'trends/': ('Trends', 'show_chart', "Delay fits across sets: each antenna's delay over time"),
-    'coverage/': ('Coverage', 'calendar_month', 'Sweeps by date, LST and station, and the sets left to convert'),
-    'jobs/': ('History', 'history', 'Every finished job, and the logs of conversions and database updates'),
+    'health/': ('Station health', 'monitor_heart', "Shows Diagnose's antenna grades across sets: what fails, "
+                                                   "and since when"),
+    'trends/': ('Trends', 'show_chart', "Shows the delay fits across sets: each antenna's delay over time"),
+    'coverage/': ('Coverage', 'calendar_month', 'Shows the sweeps by date, LST and station, and the sets left to convert'),
+    'jobs/': ('History', 'history', 'Lists every finished job, with the logs of conversions and database updates'),
 }
 # Header menus: (text, icon, tooltip, their pages' keys in PAGES)
 MENUS = [
     ('Browse', 'travel_explore', 'Browse the calibration sets and the observation log', ('sets/', 'observations/')),
-    ('QA', 'fact_check', 'Results across sets: station health, delay trends and sweep coverage',
+    ('QA', 'fact_check', 'Shows results across sets: station health, delay trends and sweep coverage',
      ('health/', 'trends/', 'coverage/')),
 ]
 QUEUE_AFTER = 'coverage/'
@@ -321,7 +323,7 @@ class CalibrationPage(ReportPage):
     item_tab = 'Set'
     summary_tab = 'Summary'
     items_noun = 'sets'
-    search_placeholder = 'Search: a name, date or #tag'
+    search_placeholder = 'Search for a name, date or #tag'
     no_item_text = 'Select a calibration set from the folder panel.'
     no_tasks_text = 'Select a calibration set to run reports on it.'
     queue_tip = QUEUE_TIP
@@ -479,7 +481,10 @@ class CalibrationPage(ReportPage):
         if r.live or not qa_choices(r.dir) or run_qa(r.dir) != 'stale':
             return ''
         mark = read_json(r.dir / 'qa.json')
-        return f'Marked {mark["status"]} on an earlier run ({ago(mark["updated"])}); not reviewed since the re-run.'
+        return (
+                   f'It was marked {mark["status"]} on an earlier run ({ago(mark["updated"])}) and has not been '
+                   'reviewed since the re-run.'
+               )
 
     def report_toolbar(self, r: Run):
         choices = () if r.live else qa_choices(r.dir)
@@ -572,8 +577,8 @@ class CalibrationPage(ReportPage):
         with ui.row().classes('w-full items-center justify-end gap-2 mt-4 set-actions'):
             b = ui.button('Imager', icon='auto_awesome', on_click=lambda: imager_dialog(s))
             b.props('outline no-caps').set_enabled(bool(uvx))
-            b.tooltip('All-sky image of one station and channel, with or without a calibration run'
-                      if uvx else 'No UVX files: convert the set again from Browse sets.')  # fmt: skip
+            b.tooltip('Images the sky for one station and channel, with or without a calibration run'
+                      if uvx else 'The set has no UVX files: convert it again from Browse sets.')  # fmt: skip
             ui.button('Analyse (Jupyter)', icon='science', on_click=lambda: notebook_dialog(s)).props(
                 'outline no-caps'
             ).tooltip('Start a Jupyter notebook on this set, from a template')
@@ -583,7 +588,7 @@ class CalibrationPage(ReportPage):
                                               f'the reports of {s.name}'),
             ).props('outline no-caps')
             b.set_enabled(reports)
-            b.tooltip(f'Every report of the set as a zip: pages, plots and logs, less the data files '
+            b.tooltip(f'Downloads every report of the set as a zip: pages, plots and logs, less the data files '
                       f'({", ".join(EXCLUDE_EXT)}). A run\'s Files tab downloads one run with its cal files.')
             with ui.dropdown_button('Tidy', icon='cleaning_services', auto_close=True).props(
                 'outline no-caps menu-anchor="bottom end" menu-self="top end"'
@@ -591,19 +596,19 @@ class CalibrationPage(ReportPage):
                 # Least to most destructive, top to bottom
                 tidy_item(
                     'Delete reports', 'delete_sweep', 'orange', lambda: self.ask_delete_reports(s),
-                    outside or ('' if reports else 'No reports to delete'),
+                    outside or ('' if reports else 'There are no reports to delete'),
                     'Keeps the data, conversion log and set QA mark',
                 )
                 tidy_item(
                     'Delete UVX', 'hide_source', 'deep-orange', lambda: self.ask_delete_uvx(s),
-                    outside or ('' if uvx else 'No UVX files to delete'),
-                    f'{len(uvx)} file{"s" * (len(uvx) != 1)}, '
-                    f'{human_size(sum(file_size(p) or 0 for p in uvx))}; keeps reports, cal runs and QA marks',
+                    outside or ('' if uvx else 'There are no UVX files to delete'),
+                    f'Deletes {len(uvx)} file{"s" * (len(uvx) != 1)} '
+                    f'({human_size(sum(file_size(p) or 0 for p in uvx))}) and keeps reports, cal runs and QA marks',
                 )
                 ui.separator()
                 tidy_item(
                     'Delete set', 'delete_forever', 'negative', lambda: self.ask_delete_set(s), outside,
-                    'The whole folder: data, reports and QA marks',
+                    'Deletes the whole folder: data, reports and QA marks',
                 )
 
     # --- The Summary tab ---
@@ -692,7 +697,7 @@ class CalibrationPage(ReportPage):
         rows = self.cal_list_state(s) if s else ()
         self.view['cal_list'] = rows
         if not rows:
-            ui.label('No calibration runs yet: add one.').classes('text-xs text-grey-7')
+            ui.label('There are no calibration runs yet: add one.').classes('text-xs text-grey-7')
         for d, status, color, qa, label, in_use, resumable in rows:
             with ui.row().classes('w-full items-center no-wrap gap-1'):
                 name = ui.label(d.name).classes('text-xs font-mono grow break-all')
@@ -705,7 +710,7 @@ class CalibrationPage(ReportPage):
                     r = self.run_for(d)
                     ui.button(icon='restore', on_click=lambda r=r: self.resume_run(r)).props(
                         'flat dense size=sm color=primary'
-                    ).tooltip('Resume: keep the stations and channels already solved')
+                    ).tooltip('Resumes the run, keeping the stations and channels already solved')
                 if qa != 'unreviewed':
                     ui.badge(label).props(f'rounded color={mark_color(qa)} text-color=primary')
                 ui.button(icon='article', on_click=lambda d=d: self.show(self.run_for(d), self.t_report)).props(
@@ -905,17 +910,17 @@ def set_columns() -> list[dict]:
          ':getQuickFilterText': 'reportUI.tagsText', ':tooltipValueGetter': 'reportUI.tagsText',
          'headerTooltip': 'Tags of the set: click a set and edit them in the panel below'},
         {'field': 'reports', 'headerName': 'Reports', 'width': 130, ':cellRenderer': 'reportUI.reports',
-         'headerTooltip': 'Reports run on the set; click to open the set in the report UI'},
+         'headerTooltip': 'Shows the reports run on the set; click to open the set in the report UI'},
         {'field': 'status', 'headerName': 'Status', 'width': 105, ':cellRenderer': 'reportUI.status'},
         {'field': 'on_disk', 'headerName': 'On disk', 'width': 105, ':cellRenderer': 'reportUI.onDisk', **num,
-         'headerTooltip': 'Observations still on the server (Update database > Update file availability)'},
+         'headerTooltip': 'Counts the observations still on the server (Update database > Update file availability)'},
         {'field': 'lst', 'headerName': 'LST (h)', 'width': 105, ':valueFormatter': 'reportUI.lst', **num},
         {'field': 'utc', 'headerName': 'UTC', 'width': 95, ':valueFormatter': 'reportUI.time'},
         {'field': 'awst', 'headerName': 'AWST', 'width': 95, ':valueFormatter': 'reportUI.time'},
         {'field': 'day', 'headerName': 'Day/Night', 'width': 115, ':cellRenderer': 'reportUI.day'},
         {'field': 'n_obs', 'headerName': 'Obs', 'width': 85, **num},
         {'field': 'n_timesteps', 'headerName': 'Timesteps', 'width': 115, **num,
-         'headerTooltip': "Timesteps per observation (the most, if the set's observations differ)"},
+         'headerTooltip': "Counts the timesteps per observation (the most, if the set's observations differ)"},
         {'field': 'stations', 'headerName': 'Stations', 'flex': 2, 'minWidth': 180, 'tooltipField': 'stations'},
         {'field': 'n_failed', 'headerName': 'Failed', 'width': 95, **num},
         {'field': 'failed_stations', 'headerName': 'Failed stations', 'flex': 1, 'minWidth': 140,
@@ -933,7 +938,8 @@ def folder_columns() -> list[dict]:
         cols['tags'],
         cols['reports'],
         cols['lst'],
-        {'field': 'day', 'headerName': '', 'width': 60, 'headerTooltip': 'Day or night (AWST)',
+        {'field': 'day', 'headerName': '', 'width': 60, 'headerTooltip': 'Shows whether the set was taken by '
+                                                                         'day or night (AWST)',
          ':cellRenderer': 'reportUI.dayIcon'},
         cols['n_obs'],
     ]
@@ -972,24 +978,26 @@ def main():
     )
     cli.add_argument('--port', type=int, default=8080)
     cli.add_argument(
-        '--db', type=Path, default=Path('db'), help='Database folder: latest.csv and calibration_sets.xlsx'
+        '--db', type=Path, default=Path('db'), help='Database folder, which holds latest.csv and calibration_sets.xlsx'
     )
-    cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder of the eb-* DAQ folders')
+    cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder that holds the eb-* DAQ folders')
     cli.add_argument(
         '--tasks',
         type=Path,
         action='append',
         metavar='FILE',
-        help=f'YAML file of custom report tasks (repeatable; default ${custom_tasks.ENV}); see docs/custom_tasks.md',
+        help=f'YAML file that defines custom report tasks (repeatable; default ${custom_tasks.ENV}); see '
+             'docs/custom_tasks.md',
     )
     cli.add_argument(
         '--notebook-dir',
         type=Path,
         default=Path('notebooks'),
-        help="Folder for the Notebook button's notebooks, one subfolder per set; outside --root (default: ./notebooks)",
+        help="Folder where the Notebook button writes notebooks, one subfolder per set; it must be outside --root "
+        "(default: ./notebooks)",
     )
     cli.add_argument(
-        '--notebook-templates', type=Path, metavar='DIR', help='Folder of more notebook templates (see notebooks.py)'
+        '--notebook-templates', type=Path, metavar='DIR', help='Folder that holds more notebook templates (see notebooks.py)'
     )
     opts = cli.parse_known_args()[0]
     # Before ui.run(): the pages and preload_parsers() read SCRIPTS

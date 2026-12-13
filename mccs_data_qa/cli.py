@@ -92,7 +92,7 @@ def get_md_corr(filelist: list, obs_md: ObservationMetadata) -> ObservationMetad
             continue
         files.setdefault((int(parts[2]), int(parts[5])), f)
     if not files:
-        raise RuntimeError("No parseable correlation_burst files")
+        raise RuntimeError("There are no parseable correlation_burst files")
 
     # Get unique channels and sequence IDs (timesteps)
     chans = sorted({c for c, _ in files})
@@ -111,7 +111,7 @@ def get_md_corr(filelist: list, obs_md: ObservationMetadata) -> ObservationMetad
     try:
         assert n_chan == 1 or n_step == 1
     except AssertionError:
-        raise RuntimeError(f"Cannot determine mode! n_chan {n_chan} n_step {n_step}")
+        raise RuntimeError(f"Cannot determine the mode from n_chan {n_chan} and n_step {n_step}")
 
     obs_md.sub_mode = 'fixed' if n_chan == 1 else 'sweep'
 
@@ -483,7 +483,7 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
     else:
         # New rows were just read off disk; old rows keep their last check until the next one
         df['on_disk'] = df['on_disk'].astype(object).fillna(True).astype(str).str.lower() == 'true'
-    logger.info(f"{int(df['on_disk'].sum())} of {len(df)} rows on disk")
+    logger.info(f"{int(df['on_disk'].sum())} of {len(df)} rows are on disk")
 
     filename = datetime.now().strftime(f"{outdir}/%Y-%m-%d.csv")
     logger.info(f"Saving to {filename}")
@@ -493,8 +493,8 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Create a CSV of single-station observation metadata.")
-    parser.add_argument("datapath", nargs="?", default="/home/jovyan/daq-data", help="directory containing eb-* folders")
-    parser.add_argument("-o", "--outdir", default="db", help="output directory (default: db)")
+    parser.add_argument("datapath", nargs="?", default="/home/jovyan/daq-data", help="directory that holds the eb-* folders")
+    parser.add_argument("-o", "--outdir", default="db", help="directory to write the database to (default: db)")
     parser.add_argument("--no-skip-existing", dest="skip_existing", action="store_false",
                         help="re-spider every folder instead of skipping those already in latest.csv")
     parser.add_argument("-j", "--max-workers", type=int, default=8, help="concurrent folders (default: 8)")

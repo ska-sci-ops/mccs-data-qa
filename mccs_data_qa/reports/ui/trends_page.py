@@ -205,9 +205,9 @@ async def trends_page():
         sets, antennas, z = trends.matrix(df, view['pol'], view['value'])
         view['sets'], view['antennas'] = sets, antennas
         if not sets:
-            ui.label('No delay fits in this range.').classes('text-grey-7')
+            ui.label('There are no delay fits in this range.').classes('text-grey-7')
             return
-        ui.label(f'{trends.DELAY_VALUES[view["value"]][1]}. Blank: flagged, the reference antenna, or not fitted. '
+        ui.label(f'{trends.DELAY_VALUES[view["value"]][1]}. A blank cell is flagged, the reference antenna, or not fitted. '
                  'Click a cell for that antenna.').classes('text-xs text-grey-7')
         ui.echart(heatmap_options(sets, antennas, z, view['value']), on_point_click=on_cell).classes(
             'w-full').style('height: 65vh')
@@ -221,7 +221,7 @@ async def trends_page():
         h = trends.history(df, ant, pol)
         with ui.row().classes('w-full items-center gap-3'):
             ui.label(f'{view["station"]} {ant} {pol}').classes('text-h6')
-            ui.label(f'{len(h)} sets, {int(h["flagged"].sum())} flagged; click a point to open its delay fit').classes(
+            ui.label(f'{int(h["flagged"].sum())} of {len(h)} sets are flagged; click a point to open its delay fit').classes(
                 'text-grey-7')
         ui.echart(history_options(h, view['value']),
                   on_point_click=lambda e: open_delay_fit(e.name.removesuffix(' (flagged)'))).classes(
@@ -248,12 +248,12 @@ async def trends_page():
                 'dense outlined options-dense').classes('w-32')
             run_pick = ui.select({}, label='Calibration run', on_change=lambda e: pick_run(e.value)).props(
                 'dense outlined options-dense').classes('w-80').tooltip(
-                'The delay fit of which calibration run to read in each set. Runs with other solvers or beams can '
+                'Picks which calibration run\'s delay fit to read in each set. Runs with other solvers or beams can '
                 'differ a little.')
             ui.toggle(['X', 'Y'], value='X', on_change=lambda e: pick(pol=e.value)).props('dense no-caps')
             ui.select({k: v[0] for k, v in trends.DELAY_VALUES.items()}, value='dev', label='Value',
                       on_change=lambda e: pick(value=e.value)).props('dense outlined options-dense').classes('w-48')
-            tip = 'UTC observation date of the sets read, both ends included; blank for no limit'
+            tip = 'Limits the sets read to these UTC observation dates, both ends included; leave it blank for no limit'
             start_in = ui.input('From', on_change=lambda e: set_range(e.value, end_in.value)).props(
                 'type=date dense outlined clearable stack-label').classes('w-40').tooltip(tip)
             end_in = ui.input('To', on_change=lambda e: set_range(start_in.value, e.value)).props(
@@ -261,7 +261,7 @@ async def trends_page():
         with ui.row().classes('items-center gap-2'):
             spinner = ui.spinner(size='sm')
             status = ui.label('Looking for delay fits…').classes('text-xs text-grey-7')
-        empty = ui.label(f'No delay fits under {root} yet: run Delay fit on a set from the Reports page.').classes(
+        empty = ui.label(f'There are no delay fits under {root} yet: run Delay fit on a set from the Reports page.').classes(
             'text-orange-9')
         empty.set_visibility(False)
         with ui.row().classes('w-full no-wrap items-start gap-4') as body:
@@ -279,13 +279,13 @@ async def trends_page():
                     'columnDefs': [
                         {'field': 'antenna', 'headerName': 'Antenna', 'width': 105, 'pinned': 'left'},
                         {'field': 'spread_ns', 'headerName': 'Spread ns', 'width': 105, **num, **fmt,
-                         'headerTooltip': "Robust standard deviation (1.4826 MAD) of the antenna's delay over the "
+                         'headerTooltip': "Gives the robust standard deviation (1.4826 MAD) of the antenna's delay over the "
                                           'sets, in ns'},
                         {'field': 'max_dev_ns', 'headerName': 'Max change ns', 'width': 125, **num, **fmt,
-                         'headerTooltip': 'Largest |delay change| from its median, in ns'},
+                         'headerTooltip': 'Gives the largest |delay change| from its median, in ns'},
                         {'field': 'max_dev_set', 'headerName': 'In set', 'width': 170},
                         {'field': 'median_ns', 'headerName': 'Median ns', 'width': 105, **num, **fmt,
-                         'headerTooltip': "Median delay less the set's median, in ns"},
+                         'headerTooltip': "Gives the median delay less the set's median, in ns"},
                         {'field': 'n_sets', 'headerName': 'Sets', 'width': 75, **num},
                         {'field': 'n_flagged', 'headerName': 'Flagged', 'width': 90, **num},
                     ],

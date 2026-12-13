@@ -138,7 +138,7 @@ def mccs_cal_problem(cal_model: str, mccs_eep: str = 'regular') -> str:
             return f'{mccs_eep}: {fn} not found.'
         if mccs_eep.startswith('gridded-') and not float_grid(fn):
             return (
-                f'{mccs_eep}: {fn} holds quantised (int32) maps, which the MCCS solver reads as float32. '
+                f'{mccs_eep}: {fn} holds quantized (int32) maps, which the MCCS solver reads as float32. '
                 'Make it with hdf5_to_eep_grid.py --codec sz3.'
             )
         return ''

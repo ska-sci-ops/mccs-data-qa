@@ -13,30 +13,30 @@ $$
 I = \langle|e_x|^2\rangle + \langle|e_y|^2\rangle, \qquad
 \langle \mathbf{e}\mathbf{e}^H \rangle = \frac{1}{2}\begin{pmatrix} I+Q & U-jV \\ U+jV & I-Q \end{pmatrix}.
 $$
-The correlator's response to a 1 Jy unpolarised source is a matter of convention:
+The correlator's response to a 1 Jy unpolarized source is a matter of convention:
 
 | Convention | $V_{XX}$ for 1 Jy | Stokes I from the image | Used by |
 |---|---|---|---|
 | ½ | 0.5 | $I = XX + YY$ | `ska_ost_low_uv` sim and calibration, Hamaker et al. (1996), Sutinjo et al. |
 | 1 | 1 | $I = (XX + YY)/2$ | AIPS, CASA, MIRIAD (so Macario et al. 2022) |
 
-`ska_ost_low_uv` uses **Convention-½**. `simulate_visibilities_gsm` puts $I/2$ into each of XX and YY (`gsm_sim.py`), with $I = 2kT/\lambda^2$ from `k_to_jysr`. Point sources get amplitude $\sqrt{S/2}$ (`simple_sim.py`). Calibrated autos and images are on the same scale, so a 1 Jy source reads 0.5 Jy/beam in the XX image. Mixing "$I = XX+YY$" with "$I = (XX+YY)/2$" gives a factor-of-2 error in flux.
+`ska_ost_low_uv` uses Convention-½. `simulate_visibilities_gsm` puts $I/2$ into each of XX and YY (`gsm_sim.py`), with $I = 2kT/\lambda^2$ from `k_to_jysr`. Point sources get amplitude $\sqrt{S/2}$ (`simple_sim.py`). Calibrated autos and images are on the same scale, so a 1 Jy source reads 0.5 Jy/beam in the XX image. Mixing '$I = XX+YY$' with '$I = (XX+YY)/2$' gives a factor-of-2 error in flux.
 
 ### 1.2 SEFD and A/T
 
-A single polarisation $p$:
+For a single polarization $p$,
 $$
 \mathrm{SEFD}_p = \frac{2 k T_{\mathrm{sys},p}}{A_{\mathrm{eff},p}}, \qquad
 \left(\frac{A}{T}\right)_p = \frac{2k}{\mathrm{SEFD}_p}, \qquad 2k = 2760\ \mathrm{Jy\,m^2\,K^{-1}}.
 $$
-In Convention-½, a calibrated autocorrelation $P_p$ (Jy) corresponds to $\mathrm{SEFD}_p = 2P_p / \hat{B}_{pp}$, where $\hat{B}_{pp}$ is the peak-normalised element response in that direction.
+In Convention-½, a calibrated autocorrelation $P_p$ (Jy) corresponds to $\mathrm{SEFD}_p = 2P_p / \hat{B}_{pp}$, where $\hat{B}_{pp}$ is the peak-normalized element response in that direction.
 
-Stokes I, at zenith and for unpolarised sky (Sutinjo et al. 2021; Sokolowski et al. 2022, Eq. 5):
+Stokes I, at zenith and for an unpolarized sky (Sutinjo et al. 2021; Sokolowski et al. 2022, Eq. 5):
 $$
 \mathrm{SEFD}_I = \frac{1}{2}\sqrt{\mathrm{SEFD}_X^2 + \mathrm{SEFD}_Y^2}, \qquad
 \left(\frac{A}{T}\right)_I = \frac{\sqrt{2}\,k}{\mathrm{SEFD}_I}.
 $$
-For balanced polarisations, $\mathrm{SEFD}_I = \mathrm{SEFD}_p/\sqrt{2}$, so $(A/T)_I = (A/T)_p$. Senscalc uses the same A/T factor (`2760 * sqrt(2) / 2 / sefd`).
+For balanced polarizations, $\mathrm{SEFD}_I = \mathrm{SEFD}_p/\sqrt{2}$, so $(A/T)_I = (A/T)_p$. Senscalc uses the same A/T factor (`2760 * sqrt(2) / 2 / sefd`).
 
 ### 1.3 Radiometer equation
 
@@ -93,9 +93,9 @@ $$
 and the same $\rho$ times the Q, U and V predictions.
 The $\sqrt{2}$ accounts for differencing two independent images. $\rho = 1$ means the image noise is what the autocorrelations, the correlated sky and $M$ predict. Values above 1 point to sky change between integrations, calibration errors, RFI, or noise correlated between antennas beyond the sky term (e.g. mutual coupling of receiver noise).
 
-Checks:
+We checked the method in four ways:
 - A Monte-Carlo with random non-diagonal $\mathbf{B}$ matches the formula to within sampling error (about 1.3%).
-- Noise injection through the real imager and AEP (10 realisations, s8-3, 167 MHz): $\tilde{I}/\sigma_I$ has std 0.99, 1.00, 1.00 and 1.02 in the zenith-angle bands 0–20°, 20–40°, 40–60° and 60–80°.
+- Noise injection through the real imager and AEP (10 realizations, s8-3, 167 MHz): $\tilde{I}/\sigma_I$ has std 0.99, 1.00, 1.00 and 1.02 in the zenith-angle bands 0–20°, 20–40°, 40–60° and 60–80°.
 - $\rho$ from one pair of integrations is limited by pixel correlation over the PSF. Jackknife errors per channel are about 2% above 100 MHz and 5–6% at 50–100 MHz (Sect. 2.5).
 - Against the uncorrelated prediction of Sect. 2.2 (`rho_i_unc`), $\rho$ rises above 1 below about 85 MHz, because diffuse sky is correlated between elements (Sect. 2.4).
 
@@ -107,7 +107,7 @@ The prediction in Sect. 2.2 assumes noise is uncorrelated between antennas. Diff
 $$
 \sigma^2(\hat{n}) = \frac{1}{M}\sum_{a,b} q_{ab}(\hat{n})\left[\left(\frac{\bar{P}_a}{N} + S_a(\hat{n})\right)\left(\frac{\bar{P}_b}{N} + S_b(\hat{n})\right) - \frac{\bar{P}_a\bar{P}_b}{N^3}\right],
 $$
-where $q = |\mathbf{B}^{-1}|^{\circ 2}$ for Stokes I, and $S_a(\hat{n}) = \frac{N}{N-1}\times$ the dirty-image value (no autos) of polarisation $a$ at $\hat{n}$, i.e. the mean cross-correlation phased to $\hat{n}$. This is the large-$N$ form; the script (`image_noise`) uses the exact finite-$N$ expression, which differs in the $PS$ and $S^2$ terms by $O(1/N)$. With $S = 0$ both reduce to Sect. 2.2 for identical antennas. $\bar{P}_a/N + S_a(\hat{n})$ is the station-beam power towards $\hat{n}$ (Sect. 3), so this is the same physics as the station SEFD.
+where $q = |\mathbf{B}^{-1}|^{\circ 2}$ for Stokes I, and $S_a(\hat{n}) = \frac{N}{N-1}\times$ the dirty-image value (no autos) of polarization $a$ at $\hat{n}$, i.e. the mean cross-correlation phased to $\hat{n}$. This is the large-$N$ form; the script (`image_noise`) uses the exact finite-$N$ expression, which differs in the $PS$ and $S^2$ terms by $O(1/N)$. With $S = 0$ both reduce to Sect. 2.2 for identical antennas. $\bar{P}_a/N + S_a(\hat{n})$ is the station-beam power towards $\hat{n}$ (Sect. 3), so this is the same physics as the station SEFD.
 
 Without this term, $\rho$ rises below about 85 MHz (median 1.3–1.45 over 50–100 MHz; 2.0–3.0 at 55 MHz), where $S/(\bar{P}/N)$ reaches 2–5 near the Galactic plane. With it, $\rho = 1.00$–$1.05$ across the band (Sect. 2.5). The script uses this prediction for $\rho_I$ and $\rho_V$, and keeps the uncorrelated $\rho$ as `rho_i_unc`.
 
@@ -120,12 +120,12 @@ Differencing removes most of the usual objections to V:
 | Concern | On a snapshot | On a difference image |
 |---|---|---|
 | Leakage from I into V | Can match the thermal noise (sky-to-noise $10^2$–$10^3$) | Cancels; only leakage × sky drift remains (second order) |
-| Circularly polarised sources | Mostly compact; solar bursts | Static ones cancel; bursts and RFI affect I equally |
+| Circularly polarized sources | Mostly compact; solar bursts | Static ones cancel; bursts and RFI affect I equally |
 | Sky drift between integrations | Not applicable | Residual × leakage, so V is cleaner than I here |
 | Noise correlated between antennas | Enters V through the product of the X- and Y-beamformed powers, just as it enters I | Same |
-| X–Y correlation (cross-polar coupling, polarised signal, XY term of $\mathbf{B}$) | Enters I (as $+2|\langle ab^*\rangle|^2$) and V differently | Same; this is what $\rho_V/\rho_I$ tests |
+| X–Y correlation (cross-polar coupling, polarized signal, XY term of $\mathbf{B}$) | Enters I (as $+2|\langle ab^*\rangle|^2$) and V differently | Same; this is what $\rho_V/\rho_I$ tests |
 
-At zenith with $\mathbf{B} \approx \mathbb{1}$, $\sigma_V^2 \propto 2P_XP_Y$ and $\sigma_I^2 \propto P_X^2 + P_Y^2$. These are equal for balanced polarisations; the measured $T_{\mathrm{rx}}$ imbalance (up to 72 K against 57 K) changes this by well under 1%.
+At zenith with $\mathbf{B} \approx \mathbb{1}$, $\sigma_V^2 \propto 2P_XP_Y$ and $\sigma_I^2 \propto P_X^2 + P_Y^2$. These are equal for balanced polarizations; the measured $T_{\mathrm{rx}}$ imbalance (up to 72 K against 57 K) changes this by well under 1%.
 
 **Measurement** (every second channel, $\theta < 45^\circ$, prediction of Sect. 2.4). Errors are jackknife over $\sim 15^\circ$ HEALPix cells (NSIDE 4), which accounts for pixel correlation over the PSF. The channel-to-channel scatter of $\rho_V/\rho_I$ is $\sqrt{2}$ times the per-channel jackknife error, so the jackknife errors are realistic.
 
@@ -150,7 +150,7 @@ At zenith with $\mathbf{B} \approx \mathbb{1}$, $\sigma_V^2 \propto 2P_XP_Y$ and
 | Statistical, band median (~117 / 33 channels) | 0.2% | 1% | |
 | I against V | ≤1% | 3–5% | Take $\tfrac{1}{2}(\rho_I + \rho_V)$ and quote half the difference as systematic |
 | Noise model (Sect. 2.4 approximation, $\rho_I - 1$) | 1–2% | 2–5% | |
-| Quantisation efficiency convention | 2% | 2% | $M = \eta\Delta\nu\tau$ against $\sigma \propto 1/\eta$ |
+| Quantization efficiency convention | 2% | 2% | $M = \eta\Delta\nu\tau$ against $\sigma \propto 1/\eta$ |
 | Absolute flux scale (GSM16 calibration, AEP model) | ~10% | ~10–15% | Not tested by the RMS; Haslam $\beta = -2.55$ differs by 5–18% |
 | Station only: $\bar{C}$ from the unflagged subset stands for 256 antennas | few % | larger | Not tested |
 
@@ -158,7 +158,7 @@ Excluding the flux scale, a single channel is good to about 3% above 100 MHz and
 
 ## 3. Station SEFD (beamformed, zenith)
 
-A 256-element station beamformed at zenith with uniform weights has power, normalised by $N^2$,
+A 256-element station beamformed at zenith with uniform weights has power, normalized by $N^2$,
 $$
 P_{\mathrm{st},a} = \frac{1}{N^2}\sum_{p,q} V_{pq,aa} = \frac{\bar{P}_a}{N} + \frac{N-1}{N}\,\bar{C}_a, \qquad
 \bar{C}_a = \frac{\mathrm{Re}\sum_{p\neq q} V_{pq,aa}}{N(N-1)}.
@@ -173,7 +173,7 @@ At zenith the beamformed station has the element Jones matrix, so $\mathbf{M}_S$
 At zenith $\mathbf{J} \approx \mathbb{1}$, so SEFD$_Q$ = SEFD$_I$ and SEFD$_U$ = SEFD$_V$ = $\sqrt{2P_XP_Y}$, which differs from SEFD$_I$ only to second order in the X/Y imbalance (about 0.3% for a 10% imbalance). The Stokes parameters separate off zenith, so the script also reports every SEFD$_S$ at $45^\circ$ from zenith on the diagonal between the X and Y dipoles (station-frame $\phi = 45^\circ$, azimuth $45^\circ$ + station rotation), where the projected dipoles are furthest from orthogonal. For the station there, $\bar{C}_a$ is replaced by the mean cross-correlation phased to that direction, $S_a(\hat{n})$ of Sect. 2.4.
 $\bar{C}_a$ is the sky correlated between elements. It makes the station's $T_{\mathrm{ant}}$ the station-beam-weighted sky (Sokolowski et al. 2022, Eq. 2) rather than the element-weighted sky. The element-scaled value $\mathrm{SEFD}_{I,\mathrm{el}}/256$ drops this term. That is correct for noise in single-station all-sky images, but not for the SEFD of a station in station-to-station interferometry.
 
-Assumptions:
+The station SEFD rests on three assumptions:
 - $\bar{C}_a$ measured on the unflagged subset stands for the full 256-element layout.
 - Uniform weights and zenith pointing.
 - $\rho$ is applied to the station SEFD as well. The noise prediction it is measured against includes the same correlated-sky term (Sect. 2.4), so $\rho \approx 1$ checks both.
@@ -184,7 +184,7 @@ Size of the term (s8-3, $\bar{C}_X$ relative to $\bar{P}_X/256$): 2.0 at 70 MHz,
 
 ### 4.1 Senscalc versus the gist
 
-The gist ([telegraphic/7b168fd3](https://gist.github.com/telegraphic/7b168fd3376d20cd0dbdd965617075b5)) plots `SEFDTable.lookup_stokes_i_sefd(0, 90, 0, 12, f)`: zenith, **averaged over LST 0–12 h** (cold sky). The table (`ska_station_sensitivity_AAVS2.h5`, Sokolowski et al. 2022) varies strongly with LST. Station SEFD$_I$ at zenith, in Jy:
+The gist ([telegraphic/7b168fd3](https://gist.github.com/telegraphic/7b168fd3376d20cd0dbdd965617075b5)) plots `SEFDTable.lookup_stokes_i_sefd(0, 90, 0, 12, f)`: zenith, averaged over LST 0–12 h (cold sky). The table (`ska_station_sensitivity_AAVS2.h5`, Sokolowski et al. 2022) varies strongly with LST. Station SEFD$_I$ at zenith, in Jy:
 
 | MHz | LST 0–12 h (gist) | LST 18.5 h |
 |---|---|---|
@@ -194,7 +194,7 @@ The gist ([telegraphic/7b168fd3](https://gist.github.com/telegraphic/7b168fd3376
 | 200 | 1404 | 2995 |
 | 300 | 1712 | 2914 |
 
-The factor of about 2 between the report and the gist is mostly this LST difference, not a Stokes-I convention.
+The factor of about 2 between the report and the gist comes mostly from this LST difference rather than from a Stokes-I convention.
 
 ### 4.2 Senscalc at matched LST
 
@@ -225,7 +225,7 @@ Macario et al. measure AAVS2 sensitivity from MIRIAD difference images (Conventi
 $$
 \mathrm{SEFD}_{s,p} \simeq \frac{\sigma_p}{\sqrt{2}}\sqrt{\eta\,t_i\,B}\;\frac{N}{256},
 $$
-is **element-scaled**: it scales the raw image RMS by $N/256$. Our equivalent is the element prediction times $\rho$ against the uncorrelated model, divided by 256 (`sefd_i_el_pred` × `rho_i_unc` / 256). That keeps whatever correlated sky the image noise contains, as Macario's does. It is not `sefd_i_el` / 256, which is the single-element SEFD with the correlated-sky contribution to image noise modelled out. Their Table 4 gives SKA (512-station) A/T averaged over LST 0–8 h. We divided by 512 and scaled to LST 18.46 h by the element-beam $T_{\mathrm{sys}}$ ratio: GSM16 weighted by the AEP plus our measured $T_{\mathrm{rx}}$, averaged as $\langle 1/T_{\mathrm{sys}}\rangle$ over LST 0–8 h. The modelled $T_{\mathrm{ant}}$ matches our measured $T_{\mathrm{ant}}$ to within 2%.
+is element-scaled: it scales the raw image RMS by $N/256$. Our equivalent is the element prediction times $\rho$ against the uncorrelated model, divided by 256 (`sefd_i_el_pred` × `rho_i_unc` / 256). That keeps whatever correlated sky the image noise contains, as Macario's does. It is not `sefd_i_el` / 256, which is the single-element SEFD with the correlated-sky contribution to image noise modelled out. Their Table 4 gives SKA (512-station) A/T averaged over LST 0–8 h. We divided by 512 and scaled to LST 18.46 h by the element-beam $T_{\mathrm{sys}}$ ratio: GSM16 weighted by the AEP plus our measured $T_{\mathrm{rx}}$, averaged as $\langle 1/T_{\mathrm{sys}}\rangle$ over LST 0–8 h. The modelled $T_{\mathrm{ant}}$ matches our measured $T_{\mathrm{ant}}$ to within 2%.
 
 A/T in m²/K per station:
 
@@ -251,11 +251,11 @@ These agree to within about ±25%. Macario et al. note that their calibration pr
 
 ## 5. Caveats and open items
 
-- **Absolute scale:** tied to GSM16 through diffuse-sky calibration with the peak-normalised `ska_low` AEP.
+- **Absolute scale:** tied to GSM16 through diffuse-sky calibration with the peak-normalized `ska_low` AEP.
 - **Noise correlated between antennas:** correlated sky is modelled (Sect. 2.4). Mutual coupling of receiver noise is not; it would show as $\rho > 1$ in both I and V.
 - **Q, U frame:** SEFD$_Q$ and SEFD$_U$ are in the station Ludwig-3 frame (Sect. 2.1). A celestial-frame value needs the parallactic rotation per pixel.
 - **Beam model:** $\mathbf{M}_S$ uses the Jones AEP, while $T_{\mathrm{ant}}$, $\Omega_e$ and the calibration use the coherency AEP. Their $\mathbf{J}\mathbf{J}^H$ agree to within 2.5% of peak (worst at 50 MHz).
-- **Quantisation efficiency:** the script uses $M = \eta\,\Delta\nu\,\tau$. The $\sigma \propto 1/\eta$ convention would change SEFD by about 2%.
+- **Quantization efficiency:** the script uses $M = \eta\,\Delta\nu\,\tau$. The $\sigma \propto 1/\eta$ convention would change SEFD by about 2%.
 
 ## 6. Output columns
 
@@ -277,7 +277,7 @@ These agree to within about ±25%. Macario et al. note that their calibration pr
 | `sefd_{q,u,v}_el`, `sefd_{q,u,v}_st` | Measured element and station SEFD$_S$ = `rho` × Sutinjo prediction, Ludwig-3 frame for Q and U [Jy] |
 | `sefd_{i,q,u,v}_el_diag`, `sefd_{i,q,u,v}_st_diag` | Same, $45^\circ$ from zenith on the X–Y diagonal; the station is beamformed towards that direction (Sect. 3) [Jy] |
 
-`{station}_sensitivity_{xx,yy}.csv` (per polarisation, zenith):
+`{station}_sensitivity_{xx,yy}.csv` (per polarization, zenith):
 
 | Column | Meaning |
 |---|---|
@@ -288,7 +288,7 @@ These agree to within about ±25%. Macario et al. note that their calibration pr
 | `sefd_st` | Station SEFD$_p = 2P_{\mathrm{st},p}/\hat{B}_{pp}$ [Jy] |
 | `a_over_t_el`, `a_over_t_st` | $2k/\mathrm{SEFD}_p$, element and station [m² K⁻¹] |
 | `c_bar` | Mean cross-correlation $\bar{C}_p$, the sky correlated between elements [Jy] |
-| `omega_e`, `a_eff_el` | Element solid angle of the peak-normalised AEP [sr], and $\lambda^2/\Omega_e$ [m²] |
+| `omega_e`, `a_eff_el` | Element solid angle of the peak-normalized AEP [sr], and $\lambda^2/\Omega_e$ [m²] |
 
 The dotted lines on `all_sefd_i_st.png` are `sefd_i_el / 256`, 256 elements with no sky noise correlated between them. The value comparable to Macario et al. (2022) is `sefd_i_el_pred` × `rho_i_unc` / 256 (Sect. 4.3). The hkl file also holds `rho_map`, `sefd_i_el_map` and `sefd_ratio_map` (predicted element SEFD$_{Q,U,V}$/SEFD$_I$, as in Sutinjo et al. Figs. 2–4) on coarse HEALPix (NSIDE 8), `obs_lst_h`, and the observation times.
 
@@ -313,4 +313,4 @@ python -m mccs_data_qa.reports.station_sensitivity --datadir DIR --eb 'eb-t0001-
 - Sutinjo, A. T. et al. (2022b), A&A 660, A134. SEFD of phased arrays (Paper III).
 - Sutinjo, A. T., Ung, D. C. X. & Sokolowski, M. (2022), A&A 664, A102. SEFD of Stokes I, Q, U, V.
 - Zheng, H. et al. (2017), MNRAS 464, 3486. GSM2016.
-- SPRTS-516: quantisation efficiency $\eta = 0.962$.
+- SPRTS-516: quantization efficiency $\eta = 0.962$.

@@ -131,7 +131,7 @@ async def download_zip(src: Path, name: str, arc_root: Path, exclude: tuple[str,
             ui.notify(f'Not zipped: {err}', type='negative')
             return
         if not n:
-            ui.notify(f'Nothing to download in {what}', type='warning')
+            ui.notify(f'There is nothing to download in {what}', type='warning')
             return
         ui.download.file(out, out.name, 'application/zip')
         ui.notify(f'{out.name}: {n} files, {out.stat().st_size / 1e6:.1f} MB')
@@ -228,7 +228,7 @@ def about_dialog(title: str, packages: tuple[str, ...], changelog: Path | None =
             with ui.scroll_area().classes('w-full h-[55vh] border rounded'):
                 ui.markdown(changelog.read_text()).classes('px-4 changelog')
         else:
-            ui.label('No changelog in this install.').classes('text-xs text-grey-7')
+            ui.label('This install has no changelog.').classes('text-xs text-grey-7')
     dialog.on('hide', dialog.delete)  # Built per open, so drop it once closed
     dialog.open()
 
@@ -363,7 +363,7 @@ def reviewer_chip(about: Callable[[], None] | None = None):
 
     with btn, ui.menu().classes('p-3 w-64') as menu:
         ui.label('Reviewer initials').classes('eyebrow')
-        ui.label('Recorded with your QA marks, in this browser.').classes('text-xs text-grey-7')
+        ui.label('They are recorded with your QA marks, in this browser.').classes('text-xs text-grey-7')
         ui.input(placeholder='e.g. AB', on_change=show).bind_value(store, 'initials').props('dense autofocus')
         if about is not None:
             ui.separator().classes('my-2')
@@ -579,7 +579,7 @@ def set_max_jobs(queue: JobQueue, n):
     queue.start()
 
 
-def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recently completed jobs'):
+def queue_menu(views: list[QueueView], tooltip: str = 'Shows the running, queued and recently completed jobs'):
     """Header Queue button, the same on every page: a tab per queue, with its jobs at once, then running, queued and
     recently completed jobs, and a badge counting those running or queued."""
     live_rows = []  # (run, label) of each running job, updated by tick()
@@ -692,7 +692,7 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
         with ui.menu().classes('p-4').style('width: 640px; max-width: 95vw') as menu:
             with ui.row().classes('w-full justify-end'):
                 mem = ui.label().classes('text-xs text-grey-7').tooltip(
-                    'Memory in use, of the container limit if it has one, else of the machine'
+                    'Shows the memory in use, as a share of the container limit if it has one, otherwise of the machine'
                 )
             with ui.tabs().props('dense no-caps align=left').classes('w-full') as tabs:
                 for v in views:

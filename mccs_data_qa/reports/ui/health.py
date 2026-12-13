@@ -32,10 +32,10 @@ from mccs_data_qa.reports.ui.ui_kit import GRID_OPTIONS, KIT_CSS, brand, theme_c
 
 GRADE_TEXT = {health.NOT_GRADED: 'not graded', health.PASS: 'pass', health.WARN: 'warn', health.FAIL: 'fail'}
 STATUS_TIP = {
-    'new': 'Fails now; passed or warned in the station\'s set before',
+    'new': 'Fails now, after passing or warning in the station\'s set before',
     'persistent': 'Failed in the set before too',
-    'first': 'Fails in the only set that graded it: new or old, no history to tell',
-    'recovered': 'Failed in the set before; passes or warns now',
+    'first': 'Fails in the only set that graded it: with no history, it could be new or old',
+    'recovered': 'Failed in the set before, and passes or warns now',
 }
 _CACHE: dict = {'sig': None, 'df': None, 'failures': None}  # Shared by every browser: the tables change rarely
 
@@ -207,7 +207,7 @@ async def health_page():
             return
         n_fail = int((z[:, -1] == health.FAIL).sum()) if len(sets) else 0
         ui.label(
-            f'{st} {pol}: {len(antennas)} antennas in {len(sets)} sets{when}; {n_fail} failing in the newest of them. '
+            f'{st} {pol}: {len(antennas)} antennas in {len(sets)} sets{when}, and {n_fail} of them fail in the newest. '
             'Click a cell for that antenna\'s history.'
         ).classes('text-xs text-grey-7')
         ui.echart(heatmap_options(sets, antennas, z, colors), on_point_click=on_cell).classes('w-full').style(
@@ -254,7 +254,7 @@ async def health_page():
         rows['obs_utc_start'] = [pd.Timestamp(t).strftime('%Y-%m-%d %H:%M') for t in h['obs_utc_start']]
         rows = rows.to_dict('records')
         sel = view.get('clicked_set')
-        ui.label('Every set that checked the station; click a row to open its Diagnose report').classes(
+        ui.label('Lists every set that checked the station; click a row to open its Diagnose report').classes(
             'text-xs text-grey-7'
         )
         g = ui.aggrid(
@@ -282,7 +282,7 @@ async def health_page():
 
     with ui.column().classes('w-full gap-3'):
         with ui.row().classes('w-full items-center gap-2'):
-            ui.label('From Diagnose runs: each antenna-pol\'s worst grade over the checks').classes('text-grey-8')
+            ui.label('Shows each antenna-pol\'s worst grade over the checks of the Diagnose runs').classes('text-grey-8')
             ui.space()
             summary = ui.label(summary_text()).classes('text-xs text-grey-7')
         empty = ui.label(
@@ -315,7 +315,7 @@ async def health_page():
                             {'field': 'checks', 'headerName': 'Failing checks', 'width': 190, 'tooltipField': 'checks'},
                             {'field': 'since', 'headerName': 'Failing since (UTC)', 'width': 160},
                             {'field': 'n_sets', 'headerName': 'Sets', 'width': 80, 'filter': 'agNumberColumnFilter',
-                             'headerTooltip': 'Sets in the run of failures up to the newest'},
+                             'headerTooltip': 'Counts the sets in the run of failures up to the newest'},
                             {'field': 'set', 'headerName': 'Newest set', 'width': 180},
                             {'field': 'previous', 'headerName': 'Set before', 'width': 180},
                         ],
@@ -338,7 +338,10 @@ async def health_page():
                                                                                                 None)).props(
                         'dense outlined options-dense'
                     ).classes('w-36')
-                    tip = 'UTC observation date of the sets shown, both ends included; blank for no limit'
+                    tip = (
+                              'Limits the sets shown to these UTC observation dates, both ends included; leave it '
+                              'blank for no limit'
+                          )
                     start_in = ui.input('From', on_change=lambda e: set_range(e.value, end_in.value)).props(
                         'type=date dense outlined clearable stack-label'
                     ).classes('w-40').tooltip(tip)

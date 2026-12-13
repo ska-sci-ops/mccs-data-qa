@@ -207,7 +207,7 @@ async def observations_page():
         if folder is not None and (Path(folder) / SET_YAML).exists():
             open_dir(Path(folder))
         elif view['info'].get(set_id, (None, 0))[1] == 1:
-            ui.notify('A set of one observation: convert it with its Convert button, as a run')
+            ui.notify('This set has one observation: convert it with its Convert button, as a run')
         else:
             nav()['browse_set'] = set_id  # Browse sets filters to it
             ui.navigate.to('../sets/')
@@ -238,7 +238,7 @@ async def observations_page():
         d = Path(r['_folder'])
         action = r.get('_action') or ''
         if action == 'missing':
-            ui.notify(f'{r["Observation ID"]} is no longer on the server: nothing to convert')
+            ui.notify(f'{r["Observation ID"]} is no longer on the server, so there is nothing to convert')
             return
         if action == 'running' or action.startswith('queued'):
             ui.notify(f'{d.name} is {action}: its log is on the History page')
@@ -301,7 +301,7 @@ async def observations_page():
             try:
                 sets, view['folders'], view['info'] = await run.io_bound(set_index, xlsx, root)
             except Exception as err:  # noqa: BLE001  A workbook mid-rewrite: the log is still worth showing
-                ui.notify(f'No Set column: cannot read {xlsx.name}: {err}', type='warning')
+                ui.notify(f'The Set column is missing because {xlsx.name} cannot be read: {err}', type='warning')
                 return
             add_sets(rows, sets, view['info'], root)
             existing = calsets.folder_names(root)
@@ -326,7 +326,7 @@ async def observations_page():
     with ui.column().classes('w-full gap-3'):
         with ui.row().classes('w-full items-center gap-2'):
             search = (
-                ui.input(placeholder='Search all columns: an EB, station, mode, source...')
+                ui.input(placeholder='Search all columns for an EB, station, mode, source…')
                 .props('dense outlined clearable')
                 .classes('w-96')
             )
@@ -346,10 +346,10 @@ async def observations_page():
             with ui.button('Convert options', icon='tune').props('flat dense no-caps'):
                 with ui.menu().classes('p-3 w-96'), ui.column().classes('w-full gap-1'):
                     ui.label('mccs-convert-set options').classes('eyebrow')
-                    ui.label("Used by every sweep's Convert button, here and on Browse sets.").classes(
+                    ui.label("Every sweep's Convert button uses these options, here and on Browse sets.").classes(
                         'text-xs text-grey-7')
                     options_form(fields, values)
-        empty = ui.label(f'No {csv} yet: run Update database on the Browse sets page.').classes('text-orange-9')
+        empty = ui.label(f'There is no {csv} yet: run Update database on the Browse sets page.').classes('text-orange-9')
         empty.set_visibility(not csv.exists())
         grid = ui.aggrid(
             {
