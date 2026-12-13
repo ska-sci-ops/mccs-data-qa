@@ -33,6 +33,8 @@ def files(tmp_path, monkeypatch):
         for pol in 'XY':
             out.append(pd.DataFrame({'antenna': names, 'pol': pol, 'delay_ns': [DELAYS[s][a] for a in names],
                                      'delay_err_ns': 0.01, 'coherence': 0.9, 'resid_deg': 3.0,
+                                     # Near ±180, so taking off the set's mean must wrap
+                                     'phase_deg': [170.0, -170.0, 175.0, 180.0],
                                      'flagged': [False, False, False, s.endswith('01_100')]}))
         df = pd.concat(out, ignore_index=True)
         df['ref_ant'] = 'a0'
@@ -81,3 +83,26 @@ def test_antenna_flagged_in_every_set(files):
     assert np.isnan(stats.loc['a1', 'spread_ns']) and np.isnan(stats.loc['a1', 'max_dev_ns'])
     assert pd.isna(stats.loc['a1', 'max_dev_set']) and stats.loc['a1', 'n_flagged'] == 3
     assert stats.index[-1] == 'a1'  # Last: nothing to rank it by
+
+
+def test_phase_offset(files):
+    """Phases are taken relative to each set's circular mean over unflagged antennas, wrapped to ±180."""
+    df = trends.station_delays(files, 's8-1')
+    x = df[(df['pol'] == 'X') & (df['set'] == 'set_2026-11-02_100')].set_index('antenna')['phase_rel']
+    # Mean of 170, -170, 175, 180 is about 178.75: each less that, wrapped, not about ±350
+    assert x.abs().max() < 15
+    assert x['a0'] == pytest.approx(-8.75, abs=0.1) and x['a1'] == pytest.approx(11.25, abs=0.1)
+    assert np.isnan(df[(df['set'] == 'set_2026-11-01_100') & (df['antenna'] == 'a10')]['phase_rel']).all()
+
+
+def test_colour_scale():
+    pytest.importorskip('nicegui')
+    from mccs_data_qa.reports.ui.trends_page import color_range, precision
+
+    z = np.array([[0.80, 0.95, 0.999, 1.0]])
+    lo, hi, _ = color_range(z, 'coherence')
+    assert hi <= 1.0 and lo < 0.85
+    assert precision(lo, hi) == 2  # 0.80 to 1.00, not 1 to 1
+    assert precision(-30, 30) == 0 and precision(0, 0.002) == 4
+    lo, hi, _ = color_range(np.array([[-179.0, 0.0, 179.0]]), 'phase_rel')
+    assert (lo, hi) == (-hi, hi) and hi <= 180

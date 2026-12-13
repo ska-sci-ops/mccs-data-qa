@@ -26,6 +26,8 @@ DELAY_VALUES = {
     'delay_rel': ('Delay (ns)', "Each cell is the delay less the set's median over unflagged antennas"),
     'coherence': ('Coherence', 'Each cell is the fit coherence, where 1 is a perfect fit'),
     'resid_deg': ('Residual rms (deg)', 'Each cell is the phase residual of the fit'),
+    'phase_rel': ('Phase offset (deg)', ("Each cell is the fit's phase at zero frequency, less the set's circular "
+                                         'mean over unflagged antennas, wrapped to ±180')),
 }
 
 
@@ -92,6 +94,7 @@ def read_delay_cal(path: str, mtime: float) -> pd.DataFrame:
             'delay_err_ns': np.asarray(fit['delay_err'], dtype=float)[:, i] / LIGHT_SPEED * 1e9,
             'coherence': np.asarray(fit['coherence'], dtype=float)[:, i],
             'resid_deg': np.rad2deg(resid[:, i]),
+            'phase_deg': np.rad2deg(np.asarray(fit['phase0'], dtype=float)[:, i]) if 'phase0' in fit else np.nan,
             # The reference antenna fits its own phase exactly: leave it out with the flagged ones
             'flagged': flags[:, i] | (resid[:, i] == 0),
         }))
@@ -131,13 +134,17 @@ def station_delays(files: pd.DataFrame, station: str, run: str = NEWEST, start=N
         d.insert(0, 'set', r.set)
         parts.append(d)
     cols = ['set', 'run', 'obs_utc_start', 'antenna', 'pol', 'delay_ns', 'delay_err_ns', 'coherence', 'resid_deg',
-            'flagged', 'ref_ant', 'delay_rel', 'dev']
+            'phase_deg', 'flagged', 'ref_ant', 'delay_rel', 'dev', 'phase_rel']
     if not parts:
         return pd.DataFrame(columns=cols)
     df = pd.concat(parts, ignore_index=True)
     good = df['delay_ns'].where(~df['flagged'])
     df['delay_rel'] = good - good.groupby([df['set'], df['pol']]).transform('median')
     df['dev'] = df['delay_rel'] - df.groupby(['antenna', 'pol'])['delay_rel'].transform('median')
+    # Phases are relative to each set's reference antenna too: take off the set's circular mean, then wrap
+    unit = np.exp(1j * np.deg2rad(df['phase_deg'].where(~df['flagged'])))
+    mean = unit.groupby([df['set'], df['pol']]).transform(lambda u: np.nanmean(u) if u.notna().any() else np.nan)
+    df['phase_rel'] = np.rad2deg(np.angle(unit / np.exp(1j * np.angle(mean.astype(complex)))))
     return df.sort_values(['obs_utc_start', 'set'], kind='stable', ignore_index=True)[cols]
 
 

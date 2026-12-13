@@ -39,11 +39,20 @@ def color_range(z: np.ndarray, value: str) -> tuple[float, float, list[str]]:
     """(min, max, colours) of the heatmap's scale: symmetric about zero for delays, clipped to the 98th percentile
     so one bad set doesn't wash out the rest."""
     v = z[np.isfinite(z)]
-    if value in ('dev', 'delay_rel'):
+    if value in ('dev', 'delay_rel', 'phase_rel'):
         m = float(np.percentile(np.abs(v), 98)) if v.size else 1.0
+        m = min(m, 180.0) if value == 'phase_rel' else m
         return -max(m, 1e-3), max(m, 1e-3), DIVERGING
     lo, hi = (float(np.percentile(v, 2)), float(np.percentile(v, 98))) if v.size else (0.0, 1.0)
+    if value == 'coherence':
+        hi = min(hi, 1.0)  # 1 is a perfect fit
     return lo, max(hi, lo + 1e-6), SEQUENTIAL if value == 'coherence' else RESIDUAL
+
+
+def precision(lo: float, hi: float) -> int:
+    """Decimal places that tell a scale's ends apart, e.g. 2 for 0.80 to 1.00 (ECharts' default is none)."""
+    span = hi - lo
+    return int(min(max(0, np.ceil(-np.log10(span)) + 1), 4)) if span > 0 else 2
 
 
 def heatmap_options(sets: list[str], antennas: list[str], z: np.ndarray, value: str) -> dict:
@@ -59,6 +68,7 @@ def heatmap_options(sets: list[str], antennas: list[str], z: np.ndarray, value: 
                   'axisLabel': {'rotate': 60, 'fontSize': 10}},
         'yAxis': {'type': 'category', 'data': antennas, 'inverse': True, 'axisLabel': {'fontSize': 10}},
         'visualMap': {'type': 'continuous', 'min': round(lo, 4), 'max': round(hi, 4), 'calculable': True,
+                      'precision': precision(lo, hi),
                       'orient': 'vertical', 'right': 30, 'top': 'middle', 'dimension': 2,
                       'inRange': {'color': colors}, 'text': [trends.DELAY_VALUES[value][0], '']},
         'dataZoom': [{'type': 'slider', 'yAxisIndex': 0, 'right': 0, 'width': 16, 'startValue': 0,

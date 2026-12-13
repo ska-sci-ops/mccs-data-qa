@@ -7,6 +7,9 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
+- Trends: *Phase offset (deg)* in the Value menu: each delay fit's phase at zero frequency, less the set's circular
+  mean over its unflagged antennas (as the reference antenna can differ between sets), wrapped to ±180.
+
 - Report matrix page (QA menu, `matrix/`): every converted set against every report, each cell saying whether it
   is not run, n/a, done, stale, failed, queued or running, with why on hover; Calibration and Sun holography count
   their runs. A report is stale when the set was converted again (its UVX files are newer) or a calibration run it
@@ -34,6 +37,11 @@ The report UI shows this file under Reviewer > About.
   (`mccs_data_qa.events`, also usable in notebooks), so every UI on the database and the acacia upload see them.
   - Station health, Trends and Coverage draw the events on their charts: an event with a duration as a band in its
     type's colour, a moment as a dashed line, with the details on hover. Their legend's *Events* hides them.
+
+### Fixed
+
+- Trends: the heatmap's colour scale showed its ends with no decimals, so coherence read "1 to 1"; it now shows
+  enough to tell them apart (e.g. 0.85 to 1.00), and coherence stops at 1.
 
 ### Changed
 
