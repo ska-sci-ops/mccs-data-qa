@@ -149,3 +149,23 @@ def test_versions(setdir, tmp_path, monkeypatch):
     plan = {p['name']: p for p in rs.rerun_plan([setdir], ['quicklook', 'delay_fit'], old=True)}
     assert set(plan) == {'quicklook', 'delay_fit'} and 'older than 9.9.9' in plan['quicklook']['why']
     assert plan['delay_fit']['cals'] == [setdir / 'reports' / 'calibration' / 'runA']
+
+
+def test_version_threshold(setdir, monkeypatch):
+    """The Report matrix compares runs against a version picked from the releases: older ones are marked and can be
+    rerun."""
+    from mccs_data_qa.reports.ui import matrix_page
+
+    monkeypatch.setattr(rs, 'releases', lambda: [(0.0, '0.8.0'), (1.0, '0.9.0'), (2.0, '0.10.0')])
+    monkeypatch.setattr(rs, 'VERSION', '0.10.0')
+    assert rs.versions() == ['0.10.0', '0.9.0', '0.8.0']  # Numerically: 0.10 after 0.9
+    assert rs.older_than('0.9.0', '0.10.0') and not rs.older_than('0.9.0', '0.9.0') and not rs.older_than('', '1.0')
+    ql = setdir / 'reports' / 'quicklook'
+    rec = json.loads((ql / 'run.json').read_text())
+    (ql / 'run.json').write_text(json.dumps(rec | {'version': '0.9.0'}))
+    cell = rs.disk_cell(setdir, 'quicklook')
+    assert matrix_page.against(cell, '0.10.0')['old'] and not matrix_page.against(cell, '0.9.0')['old']
+    assert matrix_page.against(cell, '0.10.0')['runs'][0][6] is True
+    assert not rs.rerun_plan([setdir], ['quicklook'], old=True, threshold='0.9.0')
+    (p,) = rs.rerun_plan([setdir], ['quicklook'], old=True, threshold='0.10.0')
+    assert 'older than 0.10.0' in p['why']

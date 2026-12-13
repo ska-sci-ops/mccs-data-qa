@@ -17,8 +17,9 @@ The report UI shows this file under Reviewer > About.
     calibration run being rerun, which wait for it in the queue. A delay fit refits only its stale runs.
   - Each cell gives how long ago its newest run ran, e.g. *done ×2 (1d)*; hover it for each run's name, age,
     state, why and mccs-data-qa version. Columns for the set's AWST start and its set QA mark.
-  - A bar on the left of done and stale cells shows the mccs-data-qa version that made them: green for the one
-    installed, yellow for an older release. Runs now record their version and git checkout in run.json (`version`,
+  - A bar on the left of done and stale cells shows the mccs-data-qa version that made them: yellow if older than
+    the version picked in the *Version* dropdown (the installed one, or any release in the changelog), else
+    green. Runs now record their version and git checkout in run.json (`version`,
     `source`); for older runs it is the newest release (by the changelog's dates) out by the end of the day before
     they started. *Older than* filters to the sets with such reports, and *Rerun stale* can rerun them (a delay fit
     then refits every run it has a fit for).

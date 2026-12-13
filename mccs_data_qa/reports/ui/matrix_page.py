@@ -2,8 +2,8 @@
 
 Each cell says where a report stands on a set (report_state.py): not run, n/a, done, stale, failed, queued or
 running, and how long ago its newest run ran, e.g. "done ×2 (1d)"; Calibration and Sun holography count their runs
-and show the worst. The bar on the left of a done or stale cell is green if it was made with the installed
-mccs-data-qa, yellow if with an older one. Hover a cell for each run: its name, age, state, why, and version. The set's
+and show the worst. The bar on the left of a done or stale cell is yellow if it was made with a mccs-data-qa older
+than the version picked (the installed one at first), else green; *Older than* filters to those sets. Hover a cell for each run: its name, age, state, why, and version. The set's
 AWST start and set QA mark have columns of their own. Click a cell to open that report on the Reports page (a report
 not run opens the set, where it can be run), or the Set cell to open the set.
 
@@ -63,20 +63,20 @@ CELL_JS = '''p => {
   const bar = ['done', 'stale'].includes(c.state) ? ` style="border-left: 4px solid ${c.old ? 'OLD' : 'NEW'}"` : '';
   return `<span class="mx-cell mx-${c.state.replace('/', '')}"${bar}>${LABELS[c.state] || c.state}${n}${age}</span>`;
 }'''.replace('LABELS', json.dumps(LABEL)).replace('OLD', OLD_COLOR).replace('NEW', NEW_COLOR)
-# Its tooltip: a line per run, newest first: name (age): state, why, and the version if older than the installed one
+# Its tooltip: a line per run, newest first: name (age): state, why, and the version if older than the one picked
 TIP_JS = '''p => {
   const c = p.value; if (!c) return '';
   if (!c.runs || !c.runs.length) return c.why || (c.state === 'none' ? 'Not run' : '');
   const lines = c.runs.map((r) => {
     const head = `${r[0] ? r[0] + ' ' : ''}(${mx.ageLong(r[3])} ago): ${r[1]}`;
     const why = r[2] ? ` · ${r[2]}` : '';
-    const v = r[4] ? ` · mccs-data-qa ${r[4]}${r[5] ? ' (by date)' : ''}${r[6] ? ', older than INSTALLED' : ''}` : '';
+    const v = r[4] ? ` · mccs-data-qa ${r[4]}${r[5] ? ' (by date)' : ''}${r[6] ? `, older than ${window.reportMatrixMin}` : ''}` : '';
     return head + why + v;
   });
   if (c.qa) lines.push(`Quicklook QA: ${c.qa.replace(/_/g, ' ')}`);
   if (c.state === 'queued' || c.state === 'running') lines.unshift(c.why);
   return lines.join('\\n');
-}'''.replace('INSTALLED', VERSION or '?')
+}'''
 QA_STYLE = 'p => p.value ? {background: `var(--color-qa-${p.value.replace(/_/g, "-")})`} : null'
 SEVERITY_JS = json.dumps(report_state.SEVERITY)
 CSS = '''
@@ -90,6 +90,11 @@ CSS = '''
 .ui-grid .mx-set { color: var(--q-primary); text-decoration: underline; cursor: pointer; }
 .ag-tooltip { white-space: pre-line; max-width: 640px; }
 '''
+
+
+def bar_html(color: str, text: str) -> str:
+    """A legend entry for the cells' left bar."""
+    return f'<span style="border-left: 4px solid {color}; padding-left: 4px">{text}</span>'
 
 
 def set_folders(root: Path) -> list[Path]:
@@ -119,12 +124,19 @@ def disk_rows(root: Path, names: list[str]) -> list[dict]:
     return rows
 
 
-def with_queue(rows: list[dict], root: Path, names: list[str]) -> list[dict]:
-    """Rows with this UI's runs and queue laid over, and each row's counts of stale and failed reports."""
+def against(cell: dict, threshold: str) -> dict:
+    """A cell with its runs' old flags (and its own: a done or stale run is old) against a version threshold."""
+    runs = [[*r[:6], report_state.older_than(r[4], threshold)] for r in cell.get('runs') or []]
+    return cell | {'runs': runs, 'old': any(r[6] for r in runs if r[1] in ('done', 'stale'))}
+
+
+def with_queue(rows: list[dict], root: Path, names: list[str], threshold: str = VERSION) -> list[dict]:
+    """Rows with this UI's runs and queue laid over, the runs older than the threshold version marked, and each
+    row's counts of stale, failed and old reports."""
     out = []
     for r in rows:
         s = root / r['set']
-        r = r | {n: report_state.queue_state(s, n, r[n]) for n in names}
+        r = r | {n: against(report_state.queue_state(s, n, r[n]), threshold) for n in names}
         r['_stale'] = sum(r[n]['state'] == 'stale' for n in names)
         r['_failed'] = sum(r[n]['state'] == 'failed' for n in names)
         r['_old'] = sum(bool(r[n].get('old')) for n in names)
@@ -167,9 +179,10 @@ def open_report(s: Path, name: str | None):
     ui.navigate.to('../')
 
 
-async def rerun_dialog(root: Path, sets: list[Path], names: list[str], old: bool = False):
-    """List the reruns of some sets' stale reports, with options, and queue them."""
-    opts = {'failed': False, 'downstream': True, 'old': old}
+async def rerun_dialog(root: Path, sets: list[Path], names: list[str], old: bool = False, threshold: str = VERSION):
+    """List the reruns of some sets' stale reports, with options (`old`: those made with a mccs-data-qa older than
+    `threshold`), and queue them."""
+    opts = {'failed': False, 'downstream': True, 'old': old, 'threshold': threshold}
     state = {'plan': []}
 
     with ui.dialog() as dialog, ui.card().classes('w-[960px] max-w-[95vw]'):
@@ -181,9 +194,10 @@ async def rerun_dialog(root: Path, sets: list[Path], names: list[str], old: bool
         with ui.row().classes('items-center gap-4'):
             ui.checkbox('Also rerun failed reports', value=False,
                         on_change=lambda e: (opts.update(failed=e.value), plan_view.refresh()))
-            ui.checkbox(f'Also rerun reports made with mccs-data-qa older than {VERSION}', value=old,
+            ui.checkbox(f'Also rerun reports made with mccs-data-qa older than {threshold}', value=old,
                         on_change=lambda e: (opts.update(old=e.value), plan_view.refresh())).tooltip(
-                'The cells with a yellow bar: done, but with an older release, so without its fixes')
+                'The cells with a yellow bar: done, but with an older release, so without its fixes. Pick the '
+                'version on the page.')
             ui.checkbox('Also rerun what reads a rerun calibration', value=True,
                         on_change=lambda e: (opts.update(downstream=e.value), plan_view.refresh())).tooltip(
                 'Delay fits, comparisons, sensitivity and Diagnose runs that read a calibration run being rerun')
@@ -246,7 +260,7 @@ async def matrix_page():
     """Report matrix: every converted set against every report, and reruns of the stale ones."""
     root = STATE['root']
     names = list(SCRIPTS)
-    view = {'rows': None, 'sent': None, 'busy': False, 'only': 'all'}
+    view = {'rows': None, 'disk': None, 'sent': None, 'busy': False, 'only': 'all', 'min': VERSION}
 
     def summary_text() -> str:
         rows = view['rows'] or []
@@ -254,8 +268,8 @@ async def matrix_page():
         failed = sum(r['_failed'] for r in rows)
         sets = sum(bool(r['_stale'] or r['_failed']) for r in rows)
         old = sum(r['_old'] for r in rows)
-        return (f'{len(rows)} sets · {stale} stale and {failed} failed reports, in {sets} sets · {old} made with an '
-                f'older mccs-data-qa than {VERSION}')
+        return (f'{len(rows)} sets · {stale} stale and {failed} failed reports, in {sets} sets · {old} made with '
+                f'mccs-data-qa older than {view["min"]}')
 
     async def refresh():
         if view['busy']:
@@ -267,7 +281,12 @@ async def matrix_page():
             view['busy'] = False
         if grid.is_deleted:
             return
-        rows = with_queue(rows, root, names)
+        view['disk'] = rows
+        show(rows)
+
+    def show(disk: list[dict]):
+        """Push the rows to the grid against the version picked, if they changed."""
+        rows = with_queue(disk, root, names, view['min'])
         view['rows'] = rows
         sent = json.dumps(rows, default=str)
         if sent != view['sent']:  # Unchanged: leave the grid alone
@@ -275,6 +294,18 @@ async def matrix_page():
             grid.run_grid_method('setGridOption', 'rowData', rows)
         grid.run_grid_method('setGridOption', 'loading', False)
         summary.set_text(summary_text())
+
+    def pick_version(v: str):
+        """Compare the runs against another version: their bars, tooltips, the Older than filter and its reruns."""
+        if not v or v == view['min']:
+            return
+        view['min'] = v
+        ui.run_javascript(f'window.reportMatrixMin = {json.dumps(v)}')
+        legend_new.set_content(bar_html(NEW_COLOR, f'mccs-data-qa {v} or newer'))
+        legend_old.set_content(bar_html(OLD_COLOR, f'older than {v}'))
+        if view['disk'] is not None:
+            show(view['disk'])
+        grid.run_grid_method('onFilterChanged')
 
     def show_only(which: str):
         """Filter the rows: 'all', 'issues' (stale or failed reports) or 'old' (reports from an older version)."""
@@ -298,7 +329,8 @@ async def matrix_page():
         picked = await grid.get_selected_rows()
         if not picked:  # Else every set the filters show
             picked = await grid.get_client_data(method='filtered_sorted')
-        await rerun_dialog(root, [root / r['set'] for r in picked], names, old=view['only'] == 'old')
+        await rerun_dialog(root, [root / r['set'] for r in picked], names, old=view['only'] == 'old',
+                           threshold=view['min'])
         await refresh()
 
     report_theme()
@@ -321,10 +353,14 @@ async def matrix_page():
             search = ui.input(placeholder='Search for a set, date or state (stale, failed…)').props(
                 'dense outlined clearable').classes('w-80')
             search.on_value_change(lambda e: grid.run_grid_method('setGridOption', 'quickFilterText', e.value or ''))
-            ui.toggle({'all': 'All sets', 'issues': 'Stale or failed', 'old': f'Older than {VERSION}'}, value='all',
+            ui.toggle({'all': 'All sets', 'issues': 'Stale or failed', 'old': 'Older than'}, value='all',
                       on_change=lambda e: show_only(e.value)).props('dense no-caps').tooltip(
-                'Show every set, the sets with stale or failed reports, or those with reports made with an older '
-                'mccs-data-qa (yellow bar)')
+                'Show every set, the sets with stale or failed reports, or those with reports made with a '
+                'mccs-data-qa older than the version picked (yellow bar)')
+            ui.select(report_state.versions(), value=VERSION, label='Version',
+                      on_change=lambda e: pick_version(e.value)).props('dense outlined options-dense').classes(
+                'w-28').tooltip('Reports made with an older mccs-data-qa get a yellow bar, and the Older than '
+                                'filter and Rerun stale pick them. The installed version is ' + (VERSION or '?'))
             ui.button('Clear filters', icon='filter_alt_off', on_click=lambda: (
                 search.set_value(''), grid.run_grid_method('setFilterModel', None))).props('flat dense no-caps')
             ui.space()
@@ -334,9 +370,8 @@ async def matrix_page():
         with ui.row().classes('items-center gap-1 text-xs text-grey-7'):
             ui.label('Stale: the set was converted again, or a calibration run it read ran again, after the report '
                      'ran. Left bar:')
-            ui.html(f'<span style="border-left: 4px solid {NEW_COLOR}; padding-left: 4px">mccs-data-qa {VERSION}'
-                    f'</span>')
-            ui.html(f'<span style="border-left: 4px solid {OLD_COLOR}; padding-left: 4px">an older version</span>')
+            legend_new = ui.html(bar_html(NEW_COLOR, f'mccs-data-qa {VERSION} or newer'))
+            legend_old = ui.html(bar_html(OLD_COLOR, f'older than {VERSION}'))
             ui.label('(for runs before versions were recorded, by date). Hover a cell for its runs; click it to open '
                      'the report.')
         grid = ui.aggrid({
@@ -357,5 +392,5 @@ async def matrix_page():
         grid.on('cellClicked', on_cell)
     ui.timer(REFRESH_S, refresh)
     await ui.context.client.connected()
-    ui.run_javascript('window.reportMatrixOnly = "all"')
+    ui.run_javascript(f'window.reportMatrixOnly = "all"; window.reportMatrixMin = {json.dumps(VERSION)}')
     await refresh()

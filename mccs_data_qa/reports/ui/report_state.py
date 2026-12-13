@@ -107,6 +107,18 @@ def run_version(d: Path) -> tuple[str, bool]:
     return (known[-1] if known else '0.0.0'), True
 
 
+def versions() -> list[str]:
+    """The installed mccs-data-qa version and every release in the changelog, newest first: the versions the
+    Report matrix can compare runs against."""
+    out = sorted({VERSION, *(v for _, v in releases())} - {''}, key=version_key, reverse=True)
+    return out
+
+
+def older_than(v: str, threshold: str) -> bool:
+    """Whether version v is an older release than threshold ('' for either: no)."""
+    return bool(v and threshold) and version_key(v) < version_key(threshold)
+
+
 def version_old(d: Path, installed: str | None = None) -> bool:
     """Whether the last run in a folder was made with an older mccs-data-qa release than the one installed (or
     `installed`)."""
@@ -372,10 +384,10 @@ def busy(d: Path) -> bool:
 
 
 def rerun_plan(sets: list[Path], names: list[str], failed: bool = False, downstream: bool = True,
-               old: bool = False) -> list[dict]:
+               old: bool = False, threshold: str | None = None) -> list[dict]:
     """The runs to run again on some sets: the stale ones of these reports (and the failed ones, with `failed`; those
-    made with an older mccs-data-qa, with `old`); with `downstream`, also every report that reads a calibration run
-    being run again. Calibration runs first.
+    made with a mccs-data-qa older than `threshold` (default: the installed one), with `old`); with `downstream`,
+    also every report that reads a calibration run being run again. Calibration runs first.
 
     Returns:
         list: {'set', 'name', 'dir', 'why', 'cals'} per run folder, none of them running or queued already; 'cals' are
@@ -387,9 +399,9 @@ def rerun_plan(sets: list[Path], names: list[str], failed: bool = False, downstr
         for name in names:
             for d in run_folders(s, name):
                 st, why = disk_state(s, d)
-                version = old and st == 'done' and version_old(d) and not imported(s, d)
+                version = old and st == 'done' and version_old(d, threshold) and not imported(s, d)
                 if version:
-                    st, why = 'stale', f'Made with mccs-data-qa {run_version(d)[0]}, older than {VERSION}'
+                    st, why = 'stale', f'Made with mccs-data-qa {run_version(d)[0]}, older than {threshold or VERSION}'
                 if st in want and not busy(d):
                     cals = None
                     if name == 'delay_fit' and st == 'stale':  # Refit the stale fits, or for a new version, all
