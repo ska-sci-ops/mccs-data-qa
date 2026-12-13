@@ -397,6 +397,11 @@ class CalibrationPage(ReportPage):
     def table_row(self, p: Path) -> dict:
         return calsets.folder_set_row(p)
 
+    def save_table_cell(self, p: Path, field: str, value) -> dict:
+        # Only the tags column is editable (folder_columns())
+        save_set_tags(p.name, value if isinstance(value, list) else [])
+        return {'tags': set_tags(p.name)}
+
     def form(self, task: Task):
         return calsets.report_form(task.name, self.browser)
 
@@ -908,7 +913,15 @@ def set_columns() -> list[dict]:
         {'field': 'tags', 'headerName': 'Tags', 'width': 200, ':cellRenderer': 'reportUI.tags',
          'filter': 'agTextColumnFilter', ':filterValueGetter': 'reportUI.tagsText',
          ':getQuickFilterText': 'reportUI.tagsText', ':tooltipValueGetter': 'reportUI.tagsText',
-         'headerTooltip': 'Tags of the set: click a set and edit them in the panel below'},
+         # Edited in the cell; each page saves the edit on cellValueChanged
+         'editable': True,
+         'singleClickEdit': True,  # A click on the tags edits them rather than opening the set
+         'cellDataType': False,  # A list: no inferred type, so the formatter and parser below are used as given
+         'cellEditor': 'agTextCellEditor',
+         'cellEditorParams': {'useFormatter': True},  # Start from '#a #b', as the cell shows them
+         ':valueFormatter': 'reportUI.tagsText',
+         ':valueParser': 'reportUI.tagsParse',
+         'headerTooltip': 'Tags of the set: click to edit, e.g. #dcp-night #test, and press Enter to save'},
         {'field': 'reports', 'headerName': 'Reports', 'width': 130, ':cellRenderer': 'reportUI.reports',
          'headerTooltip': 'Shows the reports run on the set; click to open the set in the report UI'},
         {'field': 'status', 'headerName': 'Status', 'width': 105, ':cellRenderer': 'reportUI.status'},
@@ -929,7 +942,8 @@ def set_columns() -> list[dict]:
 
 
 def folder_columns() -> list[dict]:
-    """Columns of the folder table: the set folder, then the sets grid's QA, tags, reports, LST and Obs columns."""
+    """Columns of the folder table: the set folder, then the sets grid's QA, tags, reports, LST, AWST, Obs and
+    Timesteps columns. Tags are edited in the cell (CalibrationPage.save_table_cell())."""
     # Sort only: no filters in this stripped-back table
     cols = {c['field']: c | {'filter': False} for c in set_columns()}
     return [
@@ -938,10 +952,12 @@ def folder_columns() -> list[dict]:
         cols['tags'],
         cols['reports'],
         cols['lst'],
+        cols['awst'] | {'headerTooltip': 'Gives the Perth local time (UTC+8) of the first observation'},
         {'field': 'day', 'headerName': '', 'width': 60, 'headerTooltip': 'Shows whether the set was taken by '
                                                                          'day or night (AWST)',
          ':cellRenderer': 'reportUI.dayIcon'},
         cols['n_obs'],
+        cols['n_timesteps'],
     ]
 
 

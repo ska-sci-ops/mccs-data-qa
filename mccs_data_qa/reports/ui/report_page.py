@@ -202,6 +202,11 @@ class ReportPage:
         """Table row of an item (called in a worker thread)."""
         raise NotImplementedError
 
+    def save_table_cell(self, p: Path, field: str, value) -> dict:
+        """Save an edit of an item's cell in a column marked 'editable', and return the row's fields as stored
+        (e.g. cleaned), to show in place of what was typed."""
+        raise NotImplementedError
+
     # Items in the table can be ticked, and its Analyse button passes them to analyse_items()
     can_analyse = False
     analyse_tip = 'Analyse the ticked items'
@@ -371,6 +376,7 @@ class ReportPage:
                     'height: 70vh'
                 )
                 self.table.on('cellClicked', self.open_from_table)
+                self.table.on('cellValueChanged', self.on_table_edit)
                 if self.can_analyse:
                     self.table.on('selectionChanged', self.on_table_selection)
         with ui.left_drawer(value=True, bordered=True).props('width=400') as drawer:
@@ -503,11 +509,33 @@ class ReportPage:
 
     def open_from_table(self, e):
         row = e.args.get('data') or {}
-        if e.args.get('colId') == 'ag-Grid-SelectionColumn':
-            return  # A tick box: it selects, it doesn't open
+        col = e.args.get('colId')
+        if col == 'ag-Grid-SelectionColumn' or col in self.table_editable:
+            return  # A tick box selects, and an editable cell edits: they don't open the item
         if row.get('folder'):
             self.table_dialog.close()
             self.browse(Path(row['folder']))
+
+    @property
+    def table_editable(self) -> set[str]:
+        """Fields of the table's editable columns."""
+        return {c['field'] for c in self.table_columns() or [] if c.get('editable')}
+
+    def on_table_edit(self, e):
+        """Save an edited cell, show the stored value in the row, and update the folder list and item panel."""
+        row, field = e.args.get('data') or {}, e.args.get('colId')
+        if field not in self.table_editable or not row.get('folder'):
+            return
+        p = Path(row['folder'])
+        try:
+            stored = self.save_table_cell(p, field, e.args.get('newValue'))
+        except OSError as err:
+            ui.notify(f'Not saved: {err}', type='negative')
+            stored = {field: e.args.get('oldValue')}  # Put back what is on disk
+        self.table.run_grid_method('applyTransaction', {'update': [row | stored]})
+        self.paint_folder()
+        if p == self.item:
+            self.item_info.refresh()
 
     @ui.refreshable_method
     def folder(self):

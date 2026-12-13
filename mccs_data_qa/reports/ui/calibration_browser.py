@@ -2,10 +2,10 @@
 
 Lists every set of several observations in `<db>/calibration_sets.xlsx`, converts a set into `--root` with
 mccs-convert-set, and updates the database (mccs-spider, then mccs-analyse). A single sweep converts on its own, as a
-run, from the Observation log. Converted sets can be ticked, and Analyse writes a Jupyter notebook
-comparing the ticked ones (notebook_dialog.compare_dialog()). These run in their own queue (calsets.TOOLS), alongside the
-reports; their logs are on the History page. Registered by report_ui.main(); the grid columns are
-report_ui.set_columns().
+run, from the Observation log. Tags are edited in the grid's Tags cell or in the panel below it. Converted sets can be
+ticked, and Analyse writes a Jupyter notebook comparing the ticked ones (notebook_dialog.compare_dialog()). These run
+in their own queue (calsets.TOOLS), alongside the reports; their logs are on the History page. Registered by
+report_ui.main(); the grid columns are report_ui.set_columns().
 """
 
 from pathlib import Path
@@ -213,6 +213,22 @@ async def sets_page():
         elif col in ('qa', 'reports') and (Path(row['folder']) / SET_YAML).exists():
             open_in_reports(Path(row['folder']))
 
+    def on_edit(e):
+        """Save tags edited in the grid, show them as stored (cleaned), and update the panel below."""
+        a = e.args
+        row = by_id.get((a.get('data') or {}).get('set_id'))
+        if a.get('colId') != 'tags' or row is None:
+            return
+        name = Path(row['folder']).name
+        try:
+            save_set_tags(name, a['newValue'] if isinstance(a.get('newValue'), list) else [])
+        except OSError as err:
+            ui.notify(f'Tags not saved: {err}', type='negative')
+        row['tags'] = set_tags(name)  # What is on disk, saved or not
+        grid.run_grid_method('applyTransaction', {'update': [row]})
+        if view['set'] == row['set_id']:
+            selected.refresh()
+
     @ui.refreshable
     def selected():
         row = by_id.get(view['set'])
@@ -357,6 +373,7 @@ async def sets_page():
             auto_size_columns=False,
         ).classes('ui-grid w-full').style('height: 62vh')
         grid.on('cellClicked', on_cell)
+        grid.on('cellValueChanged', on_edit)
         grid.on('selectionChanged', on_selection)
 
         with ui.card().props('flat bordered').classes('w-full'):

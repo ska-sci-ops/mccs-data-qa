@@ -1209,13 +1209,18 @@ def folder_set_row(p: Path) -> dict:
     days = {d.get('Day/Night (AWST)') for d in details} - {None}  # As is_daytime(), without re-reading the yaml
     set_id = meta.get('set_id')
     st = set_row_state({'folder': str(p)}, {p.name})
+    # The first observation's start, as the sets grid's AWST column; ISO strings sort as times
+    awst = min((str(d['Perth Local Time (AWST)']) for d in details if d.get('Perth Local Time (AWST)')), default=None)
+    steps = [d['n_timesteps'] for d in details if isinstance(d.get('n_timesteps'), int)]
     return {
         'name': p.name,
         'folder': str(p),
         **{k: st[k] for k in ('qa', 'qa_tip', 'reports', 'tags')},
         'lst': set_id % 1000 / 10 if isinstance(set_id, int) else None,  # Set ID = yyyymmdd * 1000 + LST in 0.1 hr
+        'awst': awst,
         'day': ('Day' if 'Day' in days else 'Night') if days else '',
         'n_obs': len(details),
+        'n_timesteps': max(steps, default=None),  # The most, if the observations differ, as in the sets grid
     }
 
 

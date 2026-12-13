@@ -52,6 +52,8 @@
     tags: (p) => (p.value || []).map((t) => chip('tag', '#' + t)).join(' '),
     // '#a #b', so the search box and the column filter find '#dcp-night-comparison' as well as 'dcp-night'
     tagsText,
+    // Edited tags text back to a list: '#a, #b c' is ['a', 'b', 'c']; the server cleans and stores them
+    tagsParse: (p) => (p.newValue || '').split(/[\s,]+/).map((t) => t.replace(/^#+/, '')).filter(Boolean),
     // Date filter on ISO strings: compare their date part with the picked local midnight
     dateFilter: () => ({
       comparator: (f, v) => {
