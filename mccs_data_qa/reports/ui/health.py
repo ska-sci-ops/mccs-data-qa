@@ -19,6 +19,7 @@ import pandas as pd
 from nicegui import run, ui
 
 from mccs_data_qa import health
+from mccs_data_qa.reports.ui import events_overlay as eo
 from mccs_data_qa.reports.ui.calsets import SET_YAML, STATE, nav, report_dir, set_of
 from mccs_data_qa.reports.ui.jobs import Run, ago
 from mccs_data_qa.reports.ui.report_ui import (
@@ -186,6 +187,8 @@ async def health_page():
             station_view.refresh()
 
     def on_cell(e):
+        if eo.is_event(e):
+            return
         x, y, _ = e.value
         sets, antennas = view['sets'], view['antennas']
         if 0 <= y < len(antennas):
@@ -210,9 +213,10 @@ async def health_page():
             f'{st} {pol}: {len(antennas)} antennas in {len(sets)} sets{when}, and {n_fail} of them fail in the newest. '
             'Click a cell for that antenna\'s history.'
         ).classes('text-xs text-grey-7')
-        ui.echart(heatmap_options(sets, antennas, z, colors), on_point_click=on_cell).classes('w-full').style(
-            'height: 70vh'
-        )
+        times = health.station_sets(df, st).set_index('set')['obs_utc_start'].reindex(sets)
+        marks = eo.category_series(eo.station_events(db, [st]), [s.removeprefix('set_') for s in sets], list(times))
+        ui.echart(eo.add(heatmap_options(sets, antennas, z, colors), marks), on_point_click=on_cell).classes(
+            'w-full').style('height: 70vh')
 
     @ui.refreshable
     def antenna_view():
@@ -236,7 +240,9 @@ async def health_page():
                     'dense outlined options-dense'
                 ).classes('w-48')
         if view['value']:
-            ui.echart(history_options(h, view['value'], colors)).classes('w-full').style('height: 240px')
+            marks = eo.time_series(eo.station_events(db, [st]), h['obs_utc_start'].min(), h['obs_utc_start'].max())
+            ui.echart(eo.add(history_options(h, view['value'], colors), marks)).classes('w-full').style(
+                'height: 240px')
         grades = [c for c in h.columns if c.startswith('grade_')]
         cols = [
             {'field': 'set', 'headerName': 'Set', 'width': 190, 'pinned': 'left'},

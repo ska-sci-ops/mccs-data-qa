@@ -117,4 +117,5 @@ def test_header_menus():
 
     in_menus = [p for m in MENUS for p in m[3]]
     assert set(in_menus) <= set(PAGES) and len(in_menus) == len(set(in_menus))
-    assert in_menus == ['sets/', 'observations/', 'health/', 'trends/', 'coverage/'] and QUEUE_AFTER in PAGES
+    assert in_menus == ['sets/', 'observations/', 'health/', 'trends/', 'coverage/', 'matrix/', 'events/']
+    assert QUEUE_AFTER in PAGES

@@ -14,6 +14,7 @@ import pandas as pd
 from nicegui import run, ui
 
 from mccs_data_qa import trends
+from mccs_data_qa.reports.ui import events_overlay as eo
 from mccs_data_qa.reports.ui.calsets import SET_YAML, STATE, nav, report_dir, set_of
 from mccs_data_qa.reports.ui.jobs import Run
 from mccs_data_qa.reports.ui.report_ui import TITLE, header_nav, queue_views, report_theme
@@ -192,6 +193,8 @@ async def trends_page():
             show() if 'pol' in changed else (heatmap_view.refresh(), antenna_view.refresh())
 
     def on_cell(e):
+        if eo.is_event(e):
+            return
         _, y, _ = e.value
         if 0 <= y < len(view['antennas']):
             view['antenna'] = view['antennas'][y]
@@ -209,7 +212,10 @@ async def trends_page():
             return
         ui.label(f'{trends.DELAY_VALUES[view["value"]][1]}. A blank cell is flagged, the reference antenna, or not fitted. '
                  'Click a cell for that antenna.').classes('text-xs text-grey-7')
-        ui.echart(heatmap_options(sets, antennas, z, view['value']), on_point_click=on_cell).classes(
+        times = df.groupby('set')['obs_utc_start'].first().reindex(sets)
+        marks = eo.category_series(eo.station_events(STATE['db'], [view['station']]),
+                                   [s.removeprefix('set_') for s in sets], list(times))
+        ui.echart(eo.add(heatmap_options(sets, antennas, z, view['value']), marks), on_point_click=on_cell).classes(
             'w-full').style('height: 65vh')
 
     @ui.refreshable
@@ -223,9 +229,11 @@ async def trends_page():
             ui.label(f'{view["station"]} {ant} {pol}').classes('text-h6')
             ui.label(f'{int(h["flagged"].sum())} of {len(h)} sets are flagged; click a point to open its delay fit').classes(
                 'text-grey-7')
-        ui.echart(history_options(h, view['value']),
-                  on_point_click=lambda e: open_delay_fit(e.name.removesuffix(' (flagged)'))).classes(
-            'w-full').style('height: 260px')
+        marks = eo.time_series(eo.station_events(STATE['db'], [view['station']]), h['obs_utc_start'].min(),
+                               h['obs_utc_start'].max())
+        ui.echart(eo.add(history_options(h, view['value']), marks),
+                  on_point_click=lambda e: None if eo.is_event(e) else open_delay_fit(
+                      e.name.removesuffix(' (flagged)'))).classes('w-full').style('height: 260px')
 
     report_theme()
     with ui.header().classes('items-center gap-2'):

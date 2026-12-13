@@ -5,6 +5,35 @@ The report UI shows this file under Reviewer > About.
 
 ## [Unreleased]
 
+### Added
+
+- Report matrix page (QA menu, `matrix/`): every converted set against every report, each cell saying whether it
+  is not run, n/a, done, stale, failed, queued or running, with why on hover; Calibration and Sun holography count
+  their runs. A report is stale when the set was converted again (its UVX files are newer) or a calibration run it
+  read ran again after it ran; each `delay_fit/<run>` is checked against its own calibration run. Imported
+  calibration runs are never stale. Click a cell to open the report. *Stale or failed* filters the grid.
+  - *Rerun stale* reruns the stale reports of the ticked sets (or of every set shown) with the options each last
+    ran with (from its run.json, less `--reuse-cal`); optionally the failed ones too, and the reports that read a
+    calibration run being rerun, which wait for it in the queue. A delay fit refits only its stale runs.
+  - Each cell gives how long ago its newest run ran, e.g. *done ×2 (1d)*; hover it for each run's name, age,
+    state, why and mccs-data-qa version. Columns for the set's AWST start and its set QA mark.
+  - A bar on the left of done and stale cells shows the mccs-data-qa version that made them: green for the one
+    installed, yellow for an older release. Runs now record their version and git checkout in run.json (`version`,
+    `source`); for older runs it is the newest release (by the changelog's dates) out by the end of the day before
+    they started. *Older than* filters to the sets with such reports, and *Rerun stale* can rerun them (a delay fit
+    then refits every run it has a fit for).
+  - The Reports page cards show *stale* too, and the Calibration card counts its stale runs.
+  - In `mccs_data_qa.reports.ui.report_state`.
+- Events page (QA menu, `events/`): what happened on site, to explain the QA pages: station construction and
+  handover, maintenance, hardware faults and repairs, software and configuration changes, outages, RFI, solar
+  activity and weather. Each event has an ID (`EV-<year>-<n>`), title, type, severity (info, minor, major,
+  critical), UTC start and end (or a moment, or ongoing), the stations (none for the whole site), optional
+  antennas, a reference (ticket or link) and a description, and records who added and last changed it. A timeline
+  and a table show them; *Add event*, or a click on a bar or row, opens the form. Kept in `<db>/events.json`
+  (`mccs_data_qa.events`, also usable in notebooks), so every UI on the database and the acacia upload see them.
+  - Station health, Trends and Coverage draw the events on their charts: an event with a duration as a band in its
+    type's colour, a moment as a dashed line, with the details on hover. Their legend's *Events* hides them.
+
 ### Changed
 
 - Wording: rewrote the user-facing text (command-line help, tooltips, card descriptions, notices, log messages

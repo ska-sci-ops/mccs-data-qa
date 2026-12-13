@@ -16,6 +16,7 @@ import pandas as pd
 from nicegui import run, ui
 
 from mccs_data_qa import analyse, coverage
+from mccs_data_qa.reports.ui import events_overlay as eo
 from mccs_data_qa.reports.ui.calsets import SET_YAML, STATE, nav, set_of
 from mccs_data_qa.reports.ui.jobs import ago
 from mccs_data_qa.reports.ui.report_ui import HERE, TITLE, header_nav, queue_views, report_theme
@@ -191,8 +192,13 @@ async def coverage_page():
                 ui.label('Sets by date and LST').classes('text-subtitle1')
                 ui.label('Click a set to open it: on Reports if converted, otherwise where it can be converted').classes(
                     'text-xs text-grey-7')
-                ui.echart(set_map_options(data['sets'], colors),
-                          on_point_click=lambda e: open_set(int(e.name))).classes('w-full').style('height: 420px')
+                sets = data['sets']
+                marks = eo.time_series(eo.station_events(STATE['db'], view['stations'] or None),
+                                       sets['UTC Time'].min() if len(sets) else None,
+                                       sets['UTC Time'].max() if len(sets) else None)
+                ui.echart(eo.add(set_map_options(sets, colors), marks),
+                          on_point_click=lambda e: None if eo.is_event(e) else open_set(int(e.name))).classes(
+                    'w-full').style('height: 420px')
             with ui.card().classes('grow'):
                 ui.label('Sweeps per LST hour').classes('text-subtitle1')
                 ui.label('Shows the successful sweeps by day and night (AWST), and the failed ones').classes(

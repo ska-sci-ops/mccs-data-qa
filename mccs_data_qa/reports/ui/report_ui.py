@@ -219,15 +219,18 @@ PAGES = {
                                                    "and since when"),
     'trends/': ('Trends', 'show_chart', "Shows the delay fits across sets: each antenna's delay over time"),
     'coverage/': ('Coverage', 'calendar_month', 'Shows the sweeps by date, LST and station, and the sets left to convert'),
+    'matrix/': ('Report matrix', 'grid_on', 'Shows every set against every report, and reruns the stale reports'),
+    'events/': ('Events', 'event_note', 'Lists what happened on site (construction, handovers, faults, solar activity) '
+                                       'and adds or edits events; the QA charts show them'),
     'jobs/': ('History', 'history', 'Lists every finished job, with the logs of conversions and database updates'),
 }
 # Header menus: (text, icon, tooltip, their pages' keys in PAGES)
 MENUS = [
     ('Browse', 'travel_explore', 'Browse the calibration sets and the observation log', ('sets/', 'observations/')),
-    ('QA', 'fact_check', 'Shows results across sets: station health, delay trends and sweep coverage',
-     ('health/', 'trends/', 'coverage/')),
+    ('QA', 'fact_check', 'Shows results across sets: station health, delay trends, sweep coverage, the report matrix '
+                         'and site events', ('health/', 'trends/', 'coverage/', 'matrix/', 'events/')),
 ]
-QUEUE_AFTER = 'coverage/'
+QUEUE_AFTER = 'events/'
 # Shown in the About dialog (Reviewer menu > About)
 ABOUT_PACKAGES = ('mccs-data-qa', 'ska-low-mccs-calibration', 'ska-ost-low-uv')
 CHANGELOG = Path(__file__).parents[3] / 'CHANGELOG.md'  # Repo root; found in a checkout or editable install
@@ -473,10 +476,17 @@ class CalibrationPage(ReportPage):
         return run_label(d)
 
     def card_status(self, item: Path, task: Task, d: Path, status: str, color: str) -> tuple[str, str]:
-        if task.name != 'calibration':
-            return status, color
-        n = len(cal_runs(item))
-        return f'{n} run{"s" * (n != 1)}', 'positive' if n else 'grey-5'
+        from mccs_data_qa.reports.ui import report_state
+
+        if task.name == 'calibration':
+            n = len(cal_runs(item))
+            stale = sum(report_state.disk_state(item, c)[0] == 'stale' for c in cal_runs(item))
+            text = f'{n} run{"s" * (n != 1)}' + (f', {stale} stale' if stale else '')
+            return text, 'orange' if stale else 'positive' if n else 'grey-5'
+        # A finished run whose inputs changed since: the Report matrix reruns these
+        if status.startswith('done') and d.is_dir() and report_state.disk_state(item, d)[0] == 'stale':
+            return f'stale ({status})', 'orange'
+        return status, color
 
     def card_extra(self, item: Path, task: Task, c: dict, d: Path):
         if task.name == 'calibration':
@@ -978,12 +988,15 @@ app.on_shutdown(stop_all)
 
 
 def main():
-    # Register the sets/, health/, trends/, coverage/, jobs/ and observations/ pages; they import this module
+    # Register the other pages (sets/, observations/, health/, trends/, coverage/, matrix/, events/, jobs/); they
+    # import this module
     from mccs_data_qa.reports.ui import (  # noqa: F401
         calibration_browser,
         coverage_page,
+        events_page,
         health,
         job_history,
+        matrix_page,
         observation_log,
         trends_page,
     )
