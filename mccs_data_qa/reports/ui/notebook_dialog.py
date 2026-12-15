@@ -8,6 +8,7 @@ one, the dialog says how to start one, and offers the file to download or open i
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from nicegui import run, ui
@@ -54,11 +55,19 @@ def parameters(s: Path, shown: Path | None) -> dict:
     }
 
 
+def open_tab(link: str | None):
+    """Open a link in a new tab from the browser's origin. ui.navigate.to would put the app's proxy prefix
+    (JupyterHub's .../proxy/8080) in front of a hub path."""
+    if not link:
+        return
+    ui.run_javascript(f'window.open(new URL({json.dumps(link)}, location.origin).href, "_blank")')
+
+
 def open_links(path: Path):
     """Open, VS Code and Download buttons for a notebook."""
     link = nbs.jupyter_url(path)
     with ui.row().classes('gap-1 items-center'):
-        b = ui.button(icon='open_in_new', on_click=lambda: ui.navigate.to(link, new_tab=True))
+        b = ui.button(icon='open_in_new', on_click=lambda: open_tab(link))
         b.props('flat dense').set_enabled(bool(link))
         b.tooltip('Open in JupyterLab' if link else NO_SERVER.format(dir=path.parent))
         if not STATE.get('hub'):
@@ -115,7 +124,7 @@ async def notebook_dialog(s: Path, shown: Path | None = None):
         ui.label(str(path)).classes('font-mono text-xs')
         if link:
             def go():
-                ui.navigate.to(link, new_tab=True)
+                open_tab(link)
                 done.close()
 
             ui.button('Open in JupyterLab', icon='open_in_new', on_click=go).props('unelevated no-caps')

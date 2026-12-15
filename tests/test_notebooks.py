@@ -95,3 +95,17 @@ def test_jupyter_url(tmp_path, monkeypatch):
     home_nb = tmp_path / 'home' / 'nbs' / 'x.ipynb'
     assert nbs.jupyter_url(home_nb, [], hub_prefix='/user/me/') == '/user/me/lab/tree/nbs/x.ipynb'
     assert nbs.vscode_url(nb).startswith('vscode://file/')
+
+
+def test_open_tab_uses_origin(monkeypatch):
+    pytest.importorskip('nicegui')
+    from mccs_data_qa.reports.ui import notebook_dialog as nd
+
+    calls = []
+    monkeypatch.setattr(nd.ui, 'run_javascript', calls.append)
+    nd.open_tab('/jupyterhub/user/price%2C%20danny/lab/tree/shared/nb.ipynb')
+    assert calls == [
+        'window.open(new URL("/jupyterhub/user/price%2C%20danny/lab/tree/shared/nb.ipynb", location.origin).href, "_blank")'
+    ]
+    nd.open_tab(None)
+    assert len(calls) == 1
