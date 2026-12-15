@@ -78,16 +78,17 @@ def _script(value, base: Path) -> str:
     except (ImportError, ValueError):  # A missing parent package
         found = False
     if not found:
-        raise ValueError(f'module {value} not found')
+        raise ValueError(f'module {value} was not found')
     return value
 
 
 def parse_task(entry, base: Path, source: Path | None = None) -> CustomTask:
     """A CustomTask from one entry of a tasks file, or ValueError saying what is wrong with it."""
     if not isinstance(entry, dict):
-        raise ValueError('not a mapping of name, script, icon, title, desc')  # noqa: TRY004  One error type, logged and skipped
+        # One error type, logged and skipped
+        raise ValueError('the entry is not a mapping of name, script, icon, title, desc')  # noqa: TRY004
     if unknown := set(entry) - FIELDS:
-        raise ValueError(f'unknown keys {", ".join(sorted(unknown))}')
+        raise ValueError(f'the entry has unknown keys {", ".join(sorted(unknown))}')
     name = entry.get('name')
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ValueError(f'name {name!r}: use lower case letters, digits and _, starting with a letter')
@@ -118,7 +119,7 @@ def load_tasks(path: Path) -> list[CustomTask]:
         return []
     entries = data.get('tasks') if isinstance(data, dict) else None
     if not isinstance(entries, list):
-        logger.error(f'{path}: expected a top-level "tasks:" list')
+        logger.error(f'{path}: the file needs a top-level "tasks:" list')
         return []
     tasks, seen = [], set()
     for i, entry in enumerate(entries, 1):

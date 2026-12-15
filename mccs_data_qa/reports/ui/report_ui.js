@@ -52,6 +52,8 @@
     tags: (p) => (p.value || []).map((t) => chip('tag', '#' + t)).join(' '),
     // '#a #b', so the search box and the column filter find '#dcp-night-comparison' as well as 'dcp-night'
     tagsText,
+    // Edited tags text back to a list: '#a, #b c' is ['a', 'b', 'c']; the server cleans and stores them
+    tagsParse: (p) => (p.newValue || '').split(/[\s,]+/).map((t) => t.replace(/^#+/, '')).filter(Boolean),
     // Date filter on ISO strings: compare their date part with the picked local midnight
     dateFilter: () => ({
       comparator: (f, v) => {
@@ -64,9 +66,10 @@
     }),
     setId: (p) => String(p.data.set_id),
     folder: (p) => p.data.folder,
+    // Only converted sets can be ticked for Analyse
+    converted: (n) => !!n.data?.converted,
     failedRow: {'sets-failed': (p) => p.data.status === 'FAILED'},
-    // Calibration sets by default; the 'Show single-station sweeps' switch sets single to show the one-station runs
-    single: false,
-    singleFilter: (n) => (n.data.n_obs === 1) === reportUI.single,
+    // Browse sets lists sets of several observations; single sweeps convert as runs on the Observation log
+    setsOnly: (n) => n.data.n_obs !== 1,
   };
 })();

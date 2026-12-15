@@ -22,7 +22,7 @@ COLUMNS = [
     {'field': 'finished', 'headerName': 'Finished', 'width': 150, 'sort': 'desc'},  # 'YYYY-MM-DD HH:MM' sorts as text
     {'field': 'job', 'headerName': 'Job', 'width': 340, 'tooltipField': 'job'},
     {'field': 'status', 'headerName': 'Status', 'width': 130, ':cellRenderer': 'reportUI.jobStatus'},
-    {'field': 'by', 'headerName': 'By', 'width': 80, 'headerTooltip': 'Who queued it (their reviewer initials)'},
+    {'field': 'by', 'headerName': 'By', 'width': 80, 'headerTooltip': 'Shows who queued it (their reviewer initials)'},
     {'field': 'took', 'headerName': 'Took', 'width': 100},
     {'field': 'peak', 'headerName': 'Peak memory', 'width': 130},
     # One line per row: the whole command is above the job's log, and the search covers it
@@ -149,7 +149,7 @@ def jobs_page():
         with ui.row().classes('w-full items-center gap-2'):
             kind = ui.toggle(KINDS, value=view['kind'], on_change=on_kind).props('no-caps dense unelevated')
             search = (
-                ui.input(placeholder='Search all columns: a set, report, status or option')
+                ui.input(placeholder='Search all columns for a set, report, status or option')
                 .props('dense outlined clearable')
                 .classes('w-96')
             )

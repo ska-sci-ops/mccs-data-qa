@@ -1,12 +1,13 @@
 """calibration_browser.py: The Browse sets page (`sets/`) of the report UI.
 
-Lists every set in `<db>/calibration_sets.xlsx`, converts a set into `--root` with mccs-convert-set, and updates
-the database (mccs-spider, then mccs-analyse). These run in their own queue (calsets.TOOLS), alongside the
-reports; their logs are on the History page. Registered by report_ui.main(); the grid columns are
-report_ui.set_columns().
+Lists every set of several observations in `<db>/calibration_sets.xlsx`, converts a set into `--root` with
+mccs-convert-set, and updates the database (mccs-spider, then mccs-analyse). A single sweep converts on its own, as a
+run, from the Observation log. Tags are edited in the grid's Tags cell or in the panel below it. Converted sets can be
+ticked, and Analyse writes a Jupyter notebook comparing the ticked ones (notebook_dialog.compare_dialog()). These run
+in their own queue (calsets.TOOLS), alongside the reports; their logs are on the History page. Registered by
+report_ui.main(); the grid columns are report_ui.set_columns().
 """
 
-import json
 from pathlib import Path
 
 from nicegui import app, run, ui
@@ -37,6 +38,7 @@ from mccs_data_qa.reports.ui.calsets import (
 )
 from mccs_data_qa.reports.ui.disk import WARM_EVERY, warm
 from mccs_data_qa.reports.ui.jobs import Job, Run, ago
+from mccs_data_qa.reports.ui.notebook_dialog import compare_dialog
 from mccs_data_qa.reports.ui.report_ui import (
     TITLE,
     header_nav,
@@ -66,7 +68,8 @@ async def sets_page():
     xlsx = db / 'calibration_sets.xlsx'
     # Filled by reload_if_new() once the page is sent: reading the workbook can outlast the page's 3 s response_timeout
     rows, details, by_id = [], {}, {}
-    view = {'set': None, 'mtime': None}
+    view = {'set': None, 'mtime': None, 'picked': []}  # picked: the ticked rows
+    want = nav().pop('browse_set', None)  # A set to show, from the Observation log or Coverage page
     if CONVERT not in PARSERS:
         load_parser(CONVERT)
     browser = app.storage.browser['id']  # Each browser has its own options
@@ -136,7 +139,7 @@ async def sets_page():
         d = Path(row['folder'])
         conv = convert_dir(d)
         if row['action'] == 'missing':
-            ui.notify(f'Set {row["set_id"]} is no longer on disk: nothing to convert')
+            ui.notify(f'Set {row["set_id"]} is no longer on disk, so there is nothing to convert')
             return
         if row['action'] == 'running' or row['action'].startswith('queued'):
             show_tool(conv)
@@ -169,7 +172,7 @@ async def sets_page():
             ui.notify('A database update is already running or queued')
             return
         if not (spider['new'] or spider['check']):
-            ui.notify('Nothing to update: tick Spider new folders or Update file availability')
+            ui.notify('There is nothing to update: tick Spider new folders or Update file availability')
             return
         argv = [str(STATE['daq_dir']), f'--outdir={db}', '--analyse']
         argv += ['--no-spider'] * (not spider['new']) + ['--no-check-exists'] * (not spider['check'])
@@ -178,6 +181,24 @@ async def sets_page():
         # Always a new job: finished runs stay in TOOLS.runs, so checking only for a run would never queue another
         TOOLS.add(Job(d, SPIDER, argv, by=reviewer()))
         ui.notify('Updating the database: its log is on the History page')
+
+    async def on_selection():
+        """Keep the ticked sets, and say how many on the Analyse button."""
+        view['picked'] = await grid.get_selected_rows()
+        n = len(view['picked'])
+        analyse.set_text(f'Analyse ({n})' if n else 'Analyse')
+        analyse.set_enabled(n > 0)
+        clear_picked.set_visibility(n > 0)
+
+    async def analyse_picked():
+        """Write a notebook on the ticked sets that are converted, in set order, and offer to open it."""
+        picked = sorted((by_id.get(r.get('set_id')) or r for r in view['picked']), key=lambda r: r['set_id'])
+        ok = [r for r in picked if (Path(r['folder']) / SET_YAML).exists()]
+        if len(ok) < len(picked):
+            ui.notify(f'{len(picked) - len(ok)} of the ticked sets are not converted, so they are left out')
+        if not ok:
+            return
+        await compare_dialog([Path(r['folder']) for r in ok])
 
     async def on_cell(e):
         a = e.args
@@ -191,6 +212,22 @@ async def sets_page():
             await convert(row)
         elif col in ('qa', 'reports') and (Path(row['folder']) / SET_YAML).exists():
             open_in_reports(Path(row['folder']))
+
+    def on_edit(e):
+        """Save tags edited in the grid, show them as stored (cleaned), and update the panel below."""
+        a = e.args
+        row = by_id.get((a.get('data') or {}).get('set_id'))
+        if a.get('colId') != 'tags' or row is None:
+            return
+        name = Path(row['folder']).name
+        try:
+            save_set_tags(name, a['newValue'] if isinstance(a.get('newValue'), list) else [])
+        except OSError as err:
+            ui.notify(f'Tags not saved: {err}', type='negative')
+        row['tags'] = set_tags(name)  # What is on disk, saved or not
+        grid.run_grid_method('applyTransaction', {'update': [row]})
+        if view['set'] == row['set_id']:
+            selected.refresh()
 
     @ui.refreshable
     def selected():
@@ -254,7 +291,7 @@ async def sets_page():
     with ui.column().classes('w-full gap-3'):
         with ui.row().classes('w-full items-center gap-2'):
             search = (
-                ui.input(placeholder='Search all columns: a station, date, Night, FAILED...')
+                ui.input(placeholder='Search all columns for a station, date, Night, FAILED…')
                 .props('dense outlined clearable')
                 .classes('w-96')
             )
@@ -269,21 +306,19 @@ async def sets_page():
                 icon='download',
                 on_click=lambda: grid.run_grid_method('exportDataAsCsv', {'fileName': 'calibration_sets.csv'}),
             ).props('flat dense no-caps').tooltip('Download the filtered rows')
-
-            def show_single(e):
-                """Swap the grid between calibration sets and single-station runs (its external filter)."""
-                ui.run_javascript(f'reportUI.single = {json.dumps(e.value)}')
-                grid.run_grid_method('onFilterChanged')
-
-            ui.switch('Show single-station sweeps', on_change=show_single).props('dense').tooltip(
-                'Show only sweeps no other station took at the same time. They convert to run_<date>_<LST> folders.'
-            )
+            analyse = ui.button('Analyse', icon='science', on_click=analyse_picked).props('unelevated dense no-caps')
+            analyse.tooltip('Compare the ticked sets in a new Jupyter notebook (tick converted sets in the first column)')
+            analyse.set_enabled(False)
+            clear_picked = ui.button(icon='deselect', on_click=lambda: grid.run_grid_method('deselectAll')).props(
+                'flat dense'
+            ).tooltip('Untick every set')
+            clear_picked.set_visibility(False)
             ui.space()
             updated = ui.label(workbook_text()).classes('text-xs text-grey-7')
             with ui.button('Convert options', icon='tune').props('flat dense no-caps'):
                 with ui.menu().classes('p-3 w-96'), ui.column().classes('w-full gap-1'):
                     ui.label('mccs-convert-set options').classes('eyebrow')
-                    ui.label("Used by every set's Convert button.").classes('text-xs text-grey-7')
+                    ui.label("Every set's Convert button uses these options.").classes('text-xs text-grey-7')
                     options_form(fields, values)
             with ui.button('Update database', icon='cloud_sync').props('unelevated dense no-caps'):
                 with ui.menu().classes('p-3 w-96') as db_menu, ui.column().classes('w-full gap-1'):
@@ -304,7 +339,7 @@ async def sets_page():
                     ui.button(
                         'Update now', icon='play_arrow', on_click=lambda: (db_menu.close(), update_db())
                     ).props('unelevated no-caps')
-        empty = ui.label(f'No {xlsx} yet: run Update database to build it.').classes('text-orange-9')
+        empty = ui.label(f'There is no {xlsx} yet: run Update database to build it.').classes('text-orange-9')
         empty.set_visibility(not xlsx.exists())
         grid = ui.aggrid(
             {
@@ -316,11 +351,21 @@ async def sets_page():
                 'defaultColDef': GRID_OPTIONS['defaultColDef'] | {'filter': 'agTextColumnFilter', 'floatingFilter': True},
                 ':getRowId': 'reportUI.setId',
                 ':rowClassRules': 'reportUI.failedRow',
-                # Calibration sets by default; the 'Show single-station sweeps' switch swaps in the one-station runs.
-                # An external filter, so Clear filters and reloads keep it
+                # Sets of several observations: a single sweep converts as a run on the Observation log. An external
+                # filter, so Clear filters and reloads keep it
                 ':isExternalFilterPresent': '() => true',
-                ':doesExternalFilterPass': 'reportUI.singleFilter',
-                'rowSelection': {'mode': 'singleRow', 'checkboxes': False, 'enableClickSelection': True},
+                ':doesExternalFilterPass': 'reportUI.setsOnly',
+                # Tick boxes on the converted sets, for Analyse; a click on the row only shows the set below
+                'rowSelection': {
+                    'mode': 'multiRow',
+                    'checkboxes': True,
+                    'headerCheckbox': True,
+                    'selectAll': 'filtered',
+                    'enableClickSelection': False,
+                    'hideDisabledCheckboxes': True,
+                    ':isRowSelectable': 'reportUI.converted',
+                },
+                'selectionColumnDef': {'pinned': 'left', 'width': 50, 'headerTooltip': 'Tick sets to Analyse'},
                 'pagination': True,
                 'paginationPageSize': 50,
                 'paginationPageSizeSelector': [25, 50, 100, 500],
@@ -328,6 +373,8 @@ async def sets_page():
             auto_size_columns=False,
         ).classes('ui-grid w-full').style('height: 62vh')
         grid.on('cellClicked', on_cell)
+        grid.on('cellValueChanged', on_edit)
+        grid.on('selectionChanged', on_selection)
 
         with ui.card().props('flat bordered').classes('w-full'):
             selected()
@@ -336,3 +383,7 @@ async def sets_page():
     ui.timer(5.0, reload_if_new)
     await ui.context.client.connected()
     await reload_if_new()
+    if want in by_id:  # Search for it, and show it below
+        search.set_value(str(want))
+        view['set'] = want
+        selected.refresh()

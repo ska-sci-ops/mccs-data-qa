@@ -68,6 +68,9 @@ from mccs_data_qa.reports.ui.calsets import (
     delete_cal_run,
     delete_reports,
     delete_set,
+    delete_uvx,
+    file_size,
+    human_size,
     folder_item,
     import_cal_run,
     importable_sets,
@@ -89,22 +92,28 @@ from mccs_data_qa.reports.ui.calsets import (
     set_tags,
     station_marks,
     tool_label,
+    uvx_paths,
 )
+from mccs_data_qa.compress_reports import EXCLUDE_EXT
 from mccs_data_qa.reports.ui import disk
 from mccs_data_qa.reports.ui.disk import read_json
 from mccs_data_qa.reports.ui import jobs
 from mccs_data_qa.reports.ui.jobs import QUEUES, Job, Run, ago, module_of, stop_all
-from mccs_data_qa.reports.ui.notebook_dialog import notebook_dialog
+from mccs_data_qa.reports.ui.imager_dialog import imager_dialog
+from mccs_data_qa.reports.ui.notebook_dialog import compare_dialog, notebook_dialog
 from mccs_data_qa.reports.ui.report_page import ItemState, ReportPage, RunButton, Task
 from mccs_data_qa.reports.ui.ui_kit import (
     STATUS_COLOR,
     QueueView,
     about_dialog,
     confirm,
+    download_zip,
+    in_page,
     load_max_jobs,
     mark_color,
     mark_row,
     nav_button,
+    nav_menu,
     queue_menu,
     reviewer_chip,
     search_table,
@@ -113,7 +122,31 @@ from mccs_data_qa.reports.ui.ui_kit import (
 )
 
 HERE = Path(__file__).parent
-TITLE = 'SKA-Low UV reports'
+TITLE = 'MCCS Data QA'
+
+
+def _patch_file_response():
+    """Stop a download the browser cancels early from logging "RuntimeError: No response returned."
+
+    uvicorn says it speaks ASGI spec 2.3, so Starlette's FileResponse (behind every file route and NiceGUI's static
+    files) watches for a client disconnect while it sends; one that comes before the first byte makes it return
+    having sent nothing, which each of NiceGUI's BaseHTTPMiddlewares then raises as an error (Starlette 1.10).
+    Under spec 2.4 it just sends the file, and uvicorn drops what is sent after a disconnect.
+    """
+    if getattr(FileResponse, '_mccs_patched', False):
+        return
+    call = FileResponse.__call__
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] == 'http':
+            scope = {**scope, 'asgi': {**scope.get('asgi', {}), 'spec_version': '2.4'}}
+        await call(self, scope, receive, send)
+
+    FileResponse.__call__ = __call__
+    FileResponse._mccs_patched = True
+
+
+_patch_file_response()
 
 
 def report_theme():
@@ -131,6 +164,16 @@ def serve_file(path: str):
         raise HTTPException(404)
     # Reports are rewritten in place on a re-run, so the browser must revalidate
     return FileResponse(p, headers={'Cache-Control': 'no-cache'})
+
+
+def tidy_item(label: str, icon: str, color: str, on_click, why_not: str, caption: str):
+    """One action in the Set tab's Tidy menu: icon, label and what it keeps; disabled with `why_not` as caption."""
+    with ui.item(on_click=on_click).props('clickable' + (' disable' if why_not else '')):
+        with ui.item_section().props('avatar'):
+            ui.icon(icon, color=color)
+        with ui.item_section():
+            ui.item_label(label).classes(f'text-{color}' if not why_not else '')
+            ui.item_label(why_not or caption).props('caption')
 
 
 def job_detail(job: calsets.ReportJob) -> str:
@@ -162,17 +205,32 @@ def queue_views(show_report, show_tool) -> list[QueueView]:
     ]
 
 
-QUEUE_TIP = 'Running, queued and recently completed reports, conversions and database updates'
+QUEUE_TIP = 'Shows the running, queued and recently completed reports, conversions and database updates'
 
-# The UI's pages, {URL relative to the report page: (button text, icon, tooltip)}, in header order: the Queue menu
-# goes after QUEUE_AFTER
+# The UI's pages, {URL relative to the report page: (button text, icon, tooltip)}, in header order: pages in a MENUS
+# entry show in that menu, where its first page is; the Queue menu goes after QUEUE_AFTER
 PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
     'sets/': ('Browse sets', 'table_view', 'Browse, convert and update the calibration sets'),
-    'observations/': ('Observation log', 'list_alt', 'Every observation mccs-spider found (latest.csv)'),
-    'jobs/': ('History', 'history', 'Every finished job, and the logs of conversions and database updates'),
+    'observations/': ('Observation log', 'list_alt', 'Lists every observation mccs-spider found (latest.csv), '
+                                                     'and converts a '
+                      'sweep on its own as a run'),
+    'health/': ('Station health', 'monitor_heart', "Shows Diagnose's antenna grades across sets: what fails, "
+                                                   "and since when"),
+    'trends/': ('Trends', 'show_chart', "Shows the delay fits across sets: each antenna's delay over time"),
+    'coverage/': ('Coverage', 'calendar_month', 'Shows the sweeps by date, LST and station, and the sets left to convert'),
+    'matrix/': ('Report matrix', 'grid_on', 'Shows every set against every report, and reruns the stale reports'),
+    'events/': ('Events', 'event_note', 'Lists what happened on site (construction, handovers, faults, solar activity) '
+                                       'and adds or edits events; the QA charts show them'),
+    'jobs/': ('History', 'history', 'Lists every finished job, with the logs of conversions and database updates'),
 }
-QUEUE_AFTER = 'observations/'
+# Header menus: (text, icon, tooltip, their pages' keys in PAGES)
+MENUS = [
+    ('Browse', 'travel_explore', 'Browse the calibration sets and the observation log', ('sets/', 'observations/')),
+    ('QA', 'fact_check', 'Shows results across sets: station health, delay trends, sweep coverage, the report matrix '
+                         'and site events', ('health/', 'trends/', 'coverage/', 'matrix/', 'events/')),
+]
+QUEUE_AFTER = 'events/'
 # Shown in the About dialog (Reviewer menu > About)
 ABOUT_PACKAGES = ('mccs-data-qa', 'ska-low-mccs-calibration', 'ska-ost-low-uv')
 CHANGELOG = Path(__file__).parents[3] / 'CHANGELOG.md'  # Repo root; found in a checkout or editable install
@@ -187,8 +245,12 @@ def header_nav(here: str, views: list[QueueView]):
         views: The Queue menu's queues (see queue_views()).
     """
     up = '../' * here.count('/')
+    menu_of = {p: m for m in MENUS for p in m[3]}
     for path, (text, icon, tip) in PAGES.items():
-        nav_button(text, icon, tip, up + path, active=path == here)
+        if (m := menu_of.get(path)) is None:
+            nav_button(text, icon, tip, up + path, active=path == here)
+        elif path == m[3][0]:
+            nav_menu(m[0], m[1], m[2], [(*PAGES[p], up + p, p == here) for p in m[3]])
         if path == QUEUE_AFTER:
             queue_menu(views, QUEUE_TIP)
     offer_resume()
@@ -207,14 +269,14 @@ def offer_resume():
         labels.append(f'{label} ({"running" if e["running"] else "queued"})')
 
     def resume():
+        if jobs.INTERRUPTED == entries:  # Else answered on another page meanwhile
+            jobs.clear_interrupted()
+            # Those running first, then those queued, each in the order they were
+            for e in sorted(entries, key=lambda e: not e['running']):
+                calsets.resume(e)
+            ui.notify(f'Resumed {len(entries)} job{"s" * (len(entries) != 1)}; calibrations keep what they had solved')
+        # Last: ui.notify() finds the page through the clicked button, which deleting the toast deletes
         toast.delete()
-        if jobs.INTERRUPTED != entries:  # Answered on another page meanwhile
-            return
-        jobs.clear_interrupted()
-        # Those running first, then those queued, each in the order they were
-        for e in sorted(entries, key=lambda e: not e['running']):
-            calsets.resume(e)
-        ui.notify(f'Resumed {len(entries)} job{"s" * (len(entries) != 1)}; calibrations keep what they had solved')
 
     def dismiss():
         toast.delete()
@@ -222,12 +284,18 @@ def offer_resume():
 
     n = len(entries)
     # In the page's layout, not the header it is called from, so it takes none of the header's styles
-    with ui.context.client.layout, ui.card().classes('fixed bottom-4 right-4 z-50 w-96 max-w-full shadow-lg') as toast:
+    # Capped to the screen, the job list scrolling, so a long queue keeps the buttons in view; above Quasar's header
+    # (z-index 2000), which a short window would put over its top
+    with ui.context.client.layout, ui.card().classes(
+        'fixed bottom-4 right-4 z-[2100] w-96 max-w-full max-h-[calc(100vh-2rem)] shadow-lg flex-nowrap'
+    ) as toast:
         ui.label(f'The UI restarted while {n} job{"s were" if n != 1 else " was"} running or queued').classes(
-            'text-subtitle2'
+            'text-subtitle2 shrink-0'
         )
-        ui.label('\n'.join(labels)).classes('text-xs font-mono whitespace-pre-line break-all')
-        with ui.row().classes('w-full justify-end'):
+        ui.label('\n'.join(labels)).classes(
+            'text-xs font-mono whitespace-pre-line break-all w-full min-h-0 max-h-[50vh] overflow-y-auto'
+        )
+        with ui.row().classes('w-full justify-end shrink-0'):
             ui.button('Dismiss', on_click=dismiss).props('flat no-caps').tooltip(
                 'Leave them; an interrupted calibration run can still be resumed from its row'
             )
@@ -256,8 +324,9 @@ class CalibrationPage(ReportPage):
 
     title = TITLE
     item_tab = 'Set'
+    summary_tab = 'Summary'
     items_noun = 'sets'
-    search_placeholder = 'Search: a name, date or #tag'
+    search_placeholder = 'Search for a name, date or #tag'
     no_item_text = 'Select a calibration set from the folder panel.'
     no_tasks_text = 'Select a calibration set to run reports on it.'
     queue_tip = QUEUE_TIP
@@ -322,8 +391,19 @@ class CalibrationPage(ReportPage):
     def table_columns(self) -> list[dict]:
         return folder_columns()
 
+    can_analyse = True
+    analyse_tip = 'Compare the ticked sets in a new Jupyter notebook'
+
+    async def analyse_items(self, items: list[Path]):
+        await compare_dialog(items)
+
     def table_row(self, p: Path) -> dict:
         return calsets.folder_set_row(p)
+
+    def save_table_cell(self, p: Path, field: str, value) -> dict:
+        # Only the tags column is editable (folder_columns())
+        save_set_tags(p.name, value if isinstance(value, list) else [])
+        return {'tags': set_tags(p.name)}
 
     def form(self, task: Task):
         return calsets.report_form(task.name, self.browser)
@@ -396,10 +476,17 @@ class CalibrationPage(ReportPage):
         return run_label(d)
 
     def card_status(self, item: Path, task: Task, d: Path, status: str, color: str) -> tuple[str, str]:
-        if task.name != 'calibration':
-            return status, color
-        n = len(cal_runs(item))
-        return f'{n} run{"s" * (n != 1)}', 'positive' if n else 'grey-5'
+        from mccs_data_qa.reports.ui import report_state
+
+        if task.name == 'calibration':
+            n = len(cal_runs(item))
+            stale = sum(report_state.disk_state(item, c)[0] == 'stale' for c in cal_runs(item))
+            text = f'{n} run{"s" * (n != 1)}' + (f', {stale} stale' if stale else '')
+            return text, 'orange' if stale else 'positive' if n else 'grey-5'
+        # A finished run whose inputs changed since: the Report matrix reruns these
+        if status.startswith('done') and d.is_dir() and report_state.disk_state(item, d)[0] == 'stale':
+            return f'stale ({status})', 'orange'
+        return status, color
 
     def card_extra(self, item: Path, task: Task, c: dict, d: Path):
         if task.name == 'calibration':
@@ -409,7 +496,10 @@ class CalibrationPage(ReportPage):
         if r.live or not qa_choices(r.dir) or run_qa(r.dir) != 'stale':
             return ''
         mark = read_json(r.dir / 'qa.json')
-        return f'Marked {mark["status"]} on an earlier run ({ago(mark["updated"])}); not reviewed since the re-run.'
+        return (
+                   f'It was marked {mark["status"]} on an earlier run ({ago(mark["updated"])}) and has not been '
+                   'reviewed since the re-run.'
+               )
 
     def report_toolbar(self, r: Run):
         choices = () if r.live else qa_choices(r.dir)
@@ -470,10 +560,20 @@ class CalibrationPage(ReportPage):
             search_table(cols, rows)
         files = sorted(meta.get('filelist') or [], key=lambda f: station_key(str(f.get('station_id', ''))))
         if files:
-            ui.label('Files').classes('eyebrow mt-4')
+            # The yaml keeps the paths of the machine the set was converted on: look the files up here by name
+            sizes = [file_size(s / Path(str(f.get('file', ''))).name) for f in files]
+            on_disk = [n for n in sizes if n is not None]
+            total = f' · {len(on_disk)} on disk, {human_size(sum(on_disk))}' if on_disk else ' · none on disk'
+            ui.label(f'Files{total}').classes('eyebrow mt-4')
             keys = ['station_id', 'observation_id', 'status', 'file']
             cols = [{'name': k, 'label': k, 'field': k, 'align': 'left'} for k in keys]
-            rows = [{k: str(f.get(k, '')) for k in keys} for f in files]
+            cols.append({'name': 'size', 'label': 'size', 'field': 'size', 'align': 'right', 'sortable': True,
+                         ':sort': '(a, b, rowA, rowB) => rowA.bytes - rowB.bytes'})  # fmt: skip
+            rows = [
+                {**{k: str(f.get(k, '')) for k in keys}, 'size': human_size(n) if n is not None else 'not on disk',
+                 'bytes': n or 0}
+                for f, n in zip(files, sizes, strict=True)
+            ]  # fmt: skip
             cols.append({'name': 'download', 'label': '', 'field': 'file'})
             t = search_table(cols, rows)
             t.add_slot('body-cell-download', '''
@@ -487,17 +587,51 @@ class CalibrationPage(ReportPage):
         # Checked again on click and after the confirmation, as runs start and finish meanwhile
         root = STATE['root']
         outside = '' if root.resolve() in s.resolve().parents else f'Only sets inside {root} can be deleted.'
-        with ui.row().classes('w-full justify-end gap-2 mt-4'):
-            ui.button('Analyse in a notebook', icon='science', on_click=lambda: notebook_dialog(s)).props(
+        uvx = uvx_paths(s)
+        reports = bool(report_paths(s))
+        with ui.row().classes('w-full items-center justify-end gap-2 mt-4 set-actions'):
+            b = ui.button('Imager', icon='auto_awesome', on_click=lambda: imager_dialog(s))
+            b.props('outline no-caps').set_enabled(bool(uvx))
+            b.tooltip('Images the sky for one station and channel, with or without a calibration run'
+                      if uvx else 'The set has no UVX files: convert it again from Browse sets.')  # fmt: skip
+            ui.button('Analyse (Jupyter)', icon='science', on_click=lambda: notebook_dialog(s)).props(
                 'outline no-caps'
             ).tooltip('Start a Jupyter notebook on this set, from a template')
-            ui.space()
-            b = ui.button('Delete reports', icon='delete_sweep', color='orange', on_click=lambda: self.ask_delete_reports(s))
-            b.props('unelevated no-caps').set_enabled(not outside and bool(report_paths(s)))
-            b.tooltip(outside or 'Delete the reports, keeping the data, conversion log and set QA mark')
-            b = ui.button('Delete set', icon='delete_forever', color='negative', on_click=lambda: self.ask_delete_set(s))
-            b.props('unelevated no-caps').set_enabled(not outside)
-            b.tooltip(outside or 'Delete the whole set folder: data, reports and QA marks')
+            b = ui.button(
+                'Download reports', icon='folder_zip',
+                on_click=lambda: download_zip(s / 'reports', f'{s.name}_reports', s.parent, EXCLUDE_EXT,
+                                              f'the reports of {s.name}'),
+            ).props('outline no-caps')
+            b.set_enabled(reports)
+            b.tooltip(f'Downloads every report of the set as a zip: pages, plots and logs, less the data files '
+                      f'({", ".join(EXCLUDE_EXT)}). A run\'s Files tab downloads one run with its cal files.')
+            with ui.dropdown_button('Tidy', icon='cleaning_services', auto_close=True).props(
+                'outline no-caps menu-anchor="bottom end" menu-self="top end"'
+            ).tooltip('Delete reports, data or the whole set'):
+                # Least to most destructive, top to bottom
+                tidy_item(
+                    'Delete reports', 'delete_sweep', 'orange', lambda: self.ask_delete_reports(s),
+                    outside or ('' if reports else 'There are no reports to delete'),
+                    'Keeps the data, conversion log and set QA mark',
+                )
+                tidy_item(
+                    'Delete UVX', 'hide_source', 'deep-orange', lambda: self.ask_delete_uvx(s),
+                    outside or ('' if uvx else 'There are no UVX files to delete'),
+                    f'Deletes {len(uvx)} file{"s" * (len(uvx) != 1)} '
+                    f'({human_size(sum(file_size(p) or 0 for p in uvx))}) and keeps reports, cal runs and QA marks',
+                )
+                ui.separator()
+                tidy_item(
+                    'Delete set', 'delete_forever', 'negative', lambda: self.ask_delete_set(s), outside,
+                    'Deletes the whole folder: data, reports and QA marks',
+                )
+
+    # --- The Summary tab ---
+
+    def summary_panel(self, s: Path):
+        from mccs_data_qa.reports.ui.summary_view import summary_view
+
+        summary_view(s, set_stations(s), lambda d: self.show(self.run_for(d), self.t_report), self.on_summary_tab)
 
     @staticmethod
     def download_file(f: Path):
@@ -578,16 +712,20 @@ class CalibrationPage(ReportPage):
         rows = self.cal_list_state(s) if s else ()
         self.view['cal_list'] = rows
         if not rows:
-            ui.label('No calibration runs yet: add one.').classes('text-xs text-grey-7')
+            ui.label('There are no calibration runs yet: add one.').classes('text-xs text-grey-7')
         for d, status, color, qa, label, in_use, resumable in rows:
             with ui.row().classes('w-full items-center no-wrap gap-1'):
-                ui.label(d.name).classes('text-xs font-mono grow break-all')
+                name = ui.label(d.name).classes('text-xs font-mono grow break-all')
+                # The name opens the run's report, like the Report button, once there is one
+                if calsets.has_report(d):
+                    name.classes('run-link').on('click', lambda d=d: self.show(self.run_for(d), self.t_report))
+                    name.tooltip('Open the report')
                 ui.badge(status, color=color).props('rounded')
                 if resumable:
                     r = self.run_for(d)
                     ui.button(icon='restore', on_click=lambda r=r: self.resume_run(r)).props(
                         'flat dense size=sm color=primary'
-                    ).tooltip('Resume: keep the stations and channels already solved')
+                    ).tooltip('Resumes the run, keeping the stations and channels already solved')
                 if qa != 'unreviewed':
                     ui.badge(label).props(f'rounded color={mark_color(qa)} text-color=primary')
                 ui.button(icon='article', on_click=lambda d=d: self.show(self.run_for(d), self.t_report)).props(
@@ -600,6 +738,7 @@ class CalibrationPage(ReportPage):
                     'flat dense size=sm'
                 ).tooltip(in_use or 'Delete this run and its delay fits').set_enabled(not in_use)
 
+    @in_page
     async def import_dialog(self, s: Path):
         """Ask for a calibration run of another set, then copy it into this set."""
         sets = await run.io_bound(importable_sets, s)
@@ -653,6 +792,7 @@ class CalibrationPage(ReportPage):
             ui.notify(f'Imported {run_label(src)} as {run_label(dest)}')
             self.paint_folder()
 
+    @in_page
     async def confirm_delete(self, d: Path):
         """Ask, then delete a calibration run and its delay fits."""
         s = set_of(d)
@@ -671,6 +811,7 @@ class CalibrationPage(ReportPage):
         ui.notify(f'Deleted {run_label(d)}')
         self.paint_folder()
 
+    @in_page
     async def ask_delete_reports(self, s: Path):
         """Ask, then delete a set's reports, keeping its data, conversion log and set QA mark."""
         if why := deletable(s):
@@ -692,6 +833,35 @@ class CalibrationPage(ReportPage):
         ui.notify(f'Deleted {len(gone)} report folder{"s" * (len(gone) != 1)} of {s.name}')
         self.refresh_all()
 
+    @in_page
+    async def ask_delete_uvx(self, s: Path):
+        """Ask, then delete a set's UVX files, keeping its yaml, reports, calibration runs and QA marks."""
+        if why := deletable(s):
+            ui.notify(f'Not deleted: {why}', type='warning')
+            return
+        paths = uvx_paths(s)
+        if not paths:
+            ui.notify(f'{s.name} has no UVX files')
+            return
+        size = human_size(sum(file_size(p) or 0 for p in paths))
+        n = len(paths)
+        if not await confirm(
+            f'Delete the UVX files of {s.name}?', 'Delete UVX', 'hide_source', color='deep-orange',
+            body=f'This permanently deletes {n} UVX file{"s" * (n != 1)} ({size}) from {s}/:',
+            mono=', '.join(p.name for p in paths), warn_color='deep-orange-9',
+            warn=f'Reports, calibration runs, {SET_YAML} and QA marks are kept. Reports and the Imager need the data, '
+            'so they can\'t run until the set is converted again from Browse sets. This cannot be undone.',
+        ):
+            return
+        try:
+            gone = await run.io_bound(delete_uvx, s)  # Checks deletable() again: a run may have started
+        except PermissionError as err:
+            ui.notify(f'Not deleted: {err}', type='warning')
+            return
+        ui.notify(f'Deleted {len(gone)} UVX file{"s" * (len(gone) != 1)} of {s.name}')
+        self.refresh_all()
+
+    @in_page
     async def ask_delete_set(self, s: Path):
         """Ask, with the set's name typed to confirm, then delete the whole set folder."""
         if why := deletable(s):
@@ -753,19 +923,27 @@ def set_columns() -> list[dict]:
         {'field': 'tags', 'headerName': 'Tags', 'width': 200, ':cellRenderer': 'reportUI.tags',
          'filter': 'agTextColumnFilter', ':filterValueGetter': 'reportUI.tagsText',
          ':getQuickFilterText': 'reportUI.tagsText', ':tooltipValueGetter': 'reportUI.tagsText',
-         'headerTooltip': 'Tags of the set: click a set and edit them in the panel below'},
+         # Edited in the cell; each page saves the edit on cellValueChanged
+         'editable': True,
+         'singleClickEdit': True,  # A click on the tags edits them rather than opening the set
+         'cellDataType': False,  # A list: no inferred type, so the formatter and parser below are used as given
+         'cellEditor': 'agTextCellEditor',
+         'cellEditorParams': {'useFormatter': True},  # Start from '#a #b', as the cell shows them
+         ':valueFormatter': 'reportUI.tagsText',
+         ':valueParser': 'reportUI.tagsParse',
+         'headerTooltip': 'Tags of the set: click to edit, e.g. #dcp-night #test, and press Enter to save'},
         {'field': 'reports', 'headerName': 'Reports', 'width': 130, ':cellRenderer': 'reportUI.reports',
-         'headerTooltip': 'Reports run on the set; click to open the set in the report UI'},
+         'headerTooltip': 'Shows the reports run on the set; click to open the set in the report UI'},
         {'field': 'status', 'headerName': 'Status', 'width': 105, ':cellRenderer': 'reportUI.status'},
         {'field': 'on_disk', 'headerName': 'On disk', 'width': 105, ':cellRenderer': 'reportUI.onDisk', **num,
-         'headerTooltip': 'Observations still on the server (Update database > Update file availability)'},
+         'headerTooltip': 'Counts the observations still on the server (Update database > Update file availability)'},
         {'field': 'lst', 'headerName': 'LST (h)', 'width': 105, ':valueFormatter': 'reportUI.lst', **num},
         {'field': 'utc', 'headerName': 'UTC', 'width': 95, ':valueFormatter': 'reportUI.time'},
         {'field': 'awst', 'headerName': 'AWST', 'width': 95, ':valueFormatter': 'reportUI.time'},
         {'field': 'day', 'headerName': 'Day/Night', 'width': 115, ':cellRenderer': 'reportUI.day'},
         {'field': 'n_obs', 'headerName': 'Obs', 'width': 85, **num},
         {'field': 'n_timesteps', 'headerName': 'Timesteps', 'width': 115, **num,
-         'headerTooltip': "Timesteps per observation (the most, if the set's observations differ)"},
+         'headerTooltip': "Counts the timesteps per observation (the most, if the set's observations differ)"},
         {'field': 'stations', 'headerName': 'Stations', 'flex': 2, 'minWidth': 180, 'tooltipField': 'stations'},
         {'field': 'n_failed', 'headerName': 'Failed', 'width': 95, **num},
         {'field': 'failed_stations', 'headerName': 'Failed stations', 'flex': 1, 'minWidth': 140,
@@ -774,7 +952,8 @@ def set_columns() -> list[dict]:
 
 
 def folder_columns() -> list[dict]:
-    """Columns of the folder table: the set folder, then the sets grid's QA, tags, reports, LST and Obs columns."""
+    """Columns of the folder table: the set folder, then the sets grid's QA, tags, reports, LST, AWST, Obs and
+    Timesteps columns. Tags are edited in the cell (CalibrationPage.save_table_cell())."""
     # Sort only: no filters in this stripped-back table
     cols = {c['field']: c | {'filter': False} for c in set_columns()}
     return [
@@ -783,9 +962,12 @@ def folder_columns() -> list[dict]:
         cols['tags'],
         cols['reports'],
         cols['lst'],
-        {'field': 'day', 'headerName': '', 'width': 60, 'headerTooltip': 'Day or night (AWST)',
+        cols['awst'] | {'headerTooltip': 'Gives the Perth local time (UTC+8) of the first observation'},
+        {'field': 'day', 'headerName': '', 'width': 60, 'headerTooltip': 'Shows whether the set was taken by '
+                                                                         'day or night (AWST)',
          ':cellRenderer': 'reportUI.dayIcon'},
         cols['n_obs'],
+        cols['n_timesteps'],
     ]
 
 
@@ -806,7 +988,18 @@ app.on_shutdown(stop_all)
 
 
 def main():
-    from mccs_data_qa.reports.ui import calibration_browser, job_history, observation_log  # noqa: F401  Register the sets/, jobs/ and observations/ pages; they import this module
+    # Register the other pages (sets/, observations/, health/, trends/, coverage/, matrix/, events/, jobs/); they
+    # import this module
+    from mccs_data_qa.reports.ui import (  # noqa: F401
+        calibration_browser,
+        coverage_page,
+        events_page,
+        health,
+        job_history,
+        matrix_page,
+        observation_log,
+        trends_page,
+    )
 
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument(
@@ -814,24 +1007,26 @@ def main():
     )
     cli.add_argument('--port', type=int, default=8080)
     cli.add_argument(
-        '--db', type=Path, default=Path('db'), help='Database folder: latest.csv and calibration_sets.xlsx'
+        '--db', type=Path, default=Path('db'), help='Database folder, which holds latest.csv and calibration_sets.xlsx'
     )
-    cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder of the eb-* DAQ folders')
+    cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder that holds the eb-* DAQ folders')
     cli.add_argument(
         '--tasks',
         type=Path,
         action='append',
         metavar='FILE',
-        help=f'YAML file of custom report tasks (repeatable; default ${custom_tasks.ENV}); see docs/custom_tasks.md',
+        help=f'YAML file that defines custom report tasks (repeatable; default ${custom_tasks.ENV}); see '
+             'docs/custom_tasks.md',
     )
     cli.add_argument(
         '--notebook-dir',
         type=Path,
         default=Path('notebooks'),
-        help="Folder for the Notebook button's notebooks, one subfolder per set; outside --root (default: ./notebooks)",
+        help="Folder where the Notebook button writes notebooks, one subfolder per set; it must be outside --root "
+        "(default: ./notebooks)",
     )
     cli.add_argument(
-        '--notebook-templates', type=Path, metavar='DIR', help='Folder of more notebook templates (see notebooks.py)'
+        '--notebook-templates', type=Path, metavar='DIR', help='Folder that holds more notebook templates (see notebooks.py)'
     )
     opts = cli.parse_known_args()[0]
     # Before ui.run(): the pages and preload_parsers() read SCRIPTS

@@ -219,4 +219,4 @@ def test_run_elsewhere_blocks_its_folder(queues, tmp_path):
     _run_json(job.dir, host=jobs.HOST, pid=me.pid, pid_started=me.create_time())
     assert 'Another UI' in calsets.run_now_blocked(job)
     assert 'Another UI' in calsets.set_in_use(tmp_path)
-    assert calsets.batch_state(tmp_path, 'quicklook', {}, [])[0] == 'Already queued or running.'
+    assert calsets.batch_state(tmp_path, 'quicklook', {}, [])[0] == 'It is already queued or running.'

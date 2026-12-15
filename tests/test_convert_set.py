@@ -1,6 +1,7 @@
 """test_convert_set: calibration_sets.xlsx, as written by mccs-analyse, read by the report UI's sets page."""
 
 import pandas as pd
+import pytest
 
 from mccs_data_qa.analyse import add_derived, write_calibration_report
 from mccs_data_qa.convert_set import build_parser, set_folder
@@ -100,3 +101,41 @@ def test_organize_sweeps_single_station_run(tmp_path, monkeypatch, capsys):
     organize_sweeps.main()
     out = capsys.readouterr().out
     assert 'eb-a_s8-1.uvx -> set_2026-07-29_070/' in out and 'eb-c_s8-1.uvx -> run_2026-11-27_177/' in out
+
+
+def test_convert_obs_as_run(tmp_path, monkeypatch):
+    """--obs converts one observation of a set on its own: into run_<date>_<LST>_<station> when the set has other
+    observations, with only that observation in its calibration_set.yaml."""
+    import sys
+
+    import yaml
+
+    from mccs_data_qa import convert_set
+    from mccs_data_qa.convert_set import obs_folder, run_folder
+
+    xlsx = tmp_path / 'calibration_sets.xlsx'
+    write_calibration_report(_sweeps(), str(xlsx))
+    done = []
+
+    def fake_convert(daq_dir, eb_id, out_dir, n_expected, quantise=None):
+        done.append((eb_id, out_dir))
+        return 's9-2', f'{out_dir}/{eb_id}_s9-2_sweep.uvx'
+
+    monkeypatch.setattr(convert_set, 'convert', fake_convert)
+    monkeypatch.setattr(sys, 'argv', ['mccs-convert-set', '20260729070', f'--xlsx={xlsx}', f'--out-dir={tmp_path}',
+                                      '--obs=eb-1', '--station=S9-2'])
+    with pytest.raises(SystemExit) as e:
+        convert_set.main()
+    assert e.value.code is False  # Every observation converted
+    out = f'{tmp_path}/run_2026-07-29_070_s9-2'
+    assert done == [('eb-1', out)]
+    meta = yaml.safe_load((tmp_path / 'run_2026-07-29_070_s9-2' / SET_YAML).read_text())
+    assert [d['Observation ID'] for d in meta['set_details']] == ['eb-1']
+    assert out == obs_folder(tmp_path, 20260729070, '2026-07-29', 'S9-2', 2)
+    # A set of one observation keeps the run folder Browse sets always gave it
+    assert obs_folder(tmp_path, 20260729070, '2026-07-29', 'S9-2', 1) == run_folder(tmp_path, 20260729070, '2026-07-29')
+    assert run_folder(tmp_path, 20260729070, '2026-07-29') == set_folder(tmp_path, 20260729070, '2026-07-29', True)
+
+    monkeypatch.setattr(sys, 'argv', ['mccs-convert-set', '20260729070', f'--xlsx={xlsx}', '--obs=eb-9'])
+    with pytest.raises(SystemExit, match='matches 0 observations'):
+        convert_set.main()

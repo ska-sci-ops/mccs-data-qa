@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from nicegui import run, ui
+from nicegui import context, run, ui
 
 from mccs_data_qa.reports.ui.argparse_form import PARSER_ERRORS, PARSERS, Field, default_values, missing_required
 from mccs_data_qa.reports.ui.disk import WARM_EVERY, refresh_sets, warm
@@ -33,6 +33,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     QueueView,
     brand,
     confirm,
+    download_zip,
     matches,
     options_form,
     queue_menu,
@@ -143,12 +144,13 @@ class ReportPage:
 
     title = 'Reports'
     item_tab = 'Item'  # Tab of the selected item
+    summary_tab: str | None = None  # Tab of the item's report results (summary_panel()), if a subclass names one
     item_icon = 'dataset'
     items_noun = 'items'  # What the items are called, e.g. 'sets'
     search_placeholder = 'Search: a name'
     no_item_text = 'Select an item from the folder panel.'
     no_tasks_text = 'Select an item to run reports on it.'
-    queue_tip = 'Running, queued and recently completed jobs'  # Of the Queue menu button
+    queue_tip = 'Shows the running, queued and recently completed jobs'  # Of the Queue menu button
     labels: dict = {}  # Select labels of the forms, {dest: {choice: label}}
     only_when: dict = {}  # Form fields that apply only for some values of another (argparse_form.hidden_dests())
 
@@ -189,6 +191,9 @@ class ReportPage:
     def item_panel(self, item: Path):
         """Content of the Item tab."""
 
+    def summary_panel(self, item: Path):
+        """Content of the summary tab (see summary_tab)."""
+
     def table_columns(self) -> list[dict] | None:
         """AG Grid columns of the folder's item table, or None for no table. Rows need a 'folder' field."""
         return None
@@ -196,6 +201,18 @@ class ReportPage:
     def table_row(self, p: Path) -> dict:
         """Table row of an item (called in a worker thread)."""
         raise NotImplementedError
+
+    def save_table_cell(self, p: Path, field: str, value) -> dict:
+        """Save an edit of an item's cell in a column marked 'editable', and return the row's fields as stored
+        (e.g. cleaned), to show in place of what was typed."""
+        raise NotImplementedError
+
+    # Items in the table can be ticked, and its Analyse button passes them to analyse_items()
+    can_analyse = False
+    analyse_tip = 'Analyse the ticked items'
+
+    async def analyse_items(self, items: list[Path]):
+        """Analyse several items ticked in the folder's item table (with can_analyse)."""
 
     # --- Hooks: tasks and runs ---------------------------------------------------------------------------------
 
@@ -342,12 +359,26 @@ class ReportPage:
                     search_input(self.search_placeholder).classes('w-72').on_value_change(
                         lambda e: self.table.run_grid_method('setGridOption', 'quickFilterText', e.value or '')
                     )
+                    if self.can_analyse:
+                        self.analyse_btn = ui.button('Analyse', icon='science', on_click=self.analyse_ticked)
+                        self.analyse_btn.props('unelevated dense no-caps').tooltip(self.analyse_tip)
+                        self.analyse_btn.set_enabled(False)
                     ui.button(icon='close', on_click=self.table_dialog.close).props('flat dense round')
-                self.table = ui.aggrid(
-                    {**GRID_OPTIONS, 'columnDefs': columns, 'rowData': [], ':getRowId': 'p => p.data.folder'},
-                    auto_size_columns=False,
-                ).classes('ui-grid w-full').style('height: 70vh')
+                options = {**GRID_OPTIONS, 'columnDefs': columns, 'rowData': [], ':getRowId': 'p => p.data.folder'}
+                if self.can_analyse:
+                    # Tick boxes for Analyse; a click elsewhere on the row still opens the item
+                    options |= {
+                        'rowSelection': {'mode': 'multiRow', 'checkboxes': True, 'headerCheckbox': True,
+                                         'selectAll': 'filtered', 'enableClickSelection': False},
+                        'selectionColumnDef': {'pinned': 'left', 'width': 50},
+                    }
+                self.table = ui.aggrid(options, auto_size_columns=False).classes('ui-grid w-full').style(
+                    'height: 70vh'
+                )
                 self.table.on('cellClicked', self.open_from_table)
+                self.table.on('cellValueChanged', self.on_table_edit)
+                if self.can_analyse:
+                    self.table.on('selectionChanged', self.on_table_selection)
         with ui.left_drawer(value=True, bordered=True).props('width=400') as drawer:
             self.folder()
         with ui.splitter(value=34).classes('w-full ui-main') as self.splitter:
@@ -371,16 +402,20 @@ class ReportPage:
                     self.cancel_btn = ui.button(
                         'Cancel', icon='stop', color='negative', on_click=lambda: cancel_run(self.view['run'])
                     ).props('outline dense')
-                with ui.tabs(on_change=lambda: self.pick_options_update()).props(
+                with ui.tabs(on_change=lambda: self.on_tab_change()).props(
                     'active-color=primary indicator-color=secondary'
                 ) as self.tabs:
                     self.t_item = ui.tab(self.item_tab)
+                    self.t_summary = ui.tab(self.summary_tab) if self.summary_tab else None
                     self.t_log = ui.tab('Log')
-                    self.t_report = ui.tab('Report')
+                    self.t_report = ui.tab('Reports')
                     self.t_files = ui.tab('Files')
                 with ui.tab_panels(self.tabs, value=self.t_item).classes('w-full'):
                     with ui.tab_panel(self.t_item):
                         self.item_info()
+                    if self.t_summary is not None:
+                        with ui.tab_panel(self.t_summary):
+                            self.item_summary()
                     with ui.tab_panel(self.t_log):
                         self.log = LogView('70vh')
                     with ui.tab_panel(self.t_report):
@@ -402,8 +437,13 @@ class ReportPage:
     def refresh_all(self):
         """Rebuild the item panel, the cards and the folder list, after files changed under them."""
         self.item_info.refresh()
+        self.refresh_summary()
         self.reports.refresh()
         self.folder.refresh()
+
+    def refresh_summary(self):
+        if self.t_summary is not None:
+            self.item_summary.refresh()
 
     # --- Folder browser --------------------------------------------------------------------------------------
 
@@ -415,9 +455,11 @@ class ReportPage:
             # Stay in the parent folder, so the other items are still listed
             self.state['dir'], self.state['set'] = d.parent, d
             self.item_info.refresh()
+            self.refresh_summary()
             self.reports.refresh()
             self.follow_item(d)
-            self.tabs.set_value(self.t_item)
+            # Stay on the summary tab, to step through the items' summaries
+            self.tabs.set_value(self.t_summary if self.on_summary_tab() else self.t_item)
             self.pick_options_update()
         if same and self.state['dir'] == d.parent:
             # Move the highlight rather than rebuild the whole list
@@ -435,9 +477,12 @@ class ReportPage:
     async def refresh_folder(self):
         """Read the listed folder's items again (in a thread), then list it again, with any new items."""
         items = list(self.folder_items)
+        # Notify through the client captured now: the button that triggered this lives in the folder list, which
+        # folder.refresh() rebuilds, so ui.notify() afterwards would find its slot's parent deleted
+        client = context.client
         await run.io_bound(refresh_sets, items)
         self.folder.refresh()
-        ui.notify(f'Read {len(items)} {self.items_noun} again')
+        client.notify(f'Read {len(items)} {self.items_noun} again')
 
     async def show_table(self):
         """Open the folder's item table, its rows read fresh (slow for many items, so in a thread)."""
@@ -451,11 +496,46 @@ class ReportPage:
         self.table.options.update(rowData=rows, loading=False)
         self.table.update()
 
+    async def on_table_selection(self):
+        n = len(await self.table.get_selected_rows())
+        self.analyse_btn.set_text(f'Analyse ({n})' if n else 'Analyse')
+        self.analyse_btn.set_enabled(n > 0)
+
+    async def analyse_ticked(self):
+        rows = await self.table.get_selected_rows()
+        items = sorted((Path(r['folder']) for r in rows if r.get('folder')), key=self.sort_key)
+        if items:
+            await self.analyse_items(items)
+
     def open_from_table(self, e):
         row = e.args.get('data') or {}
+        col = e.args.get('colId')
+        if col == 'ag-Grid-SelectionColumn' or col in self.table_editable:
+            return  # A tick box selects, and an editable cell edits: they don't open the item
         if row.get('folder'):
             self.table_dialog.close()
             self.browse(Path(row['folder']))
+
+    @property
+    def table_editable(self) -> set[str]:
+        """Fields of the table's editable columns."""
+        return {c['field'] for c in self.table_columns() or [] if c.get('editable')}
+
+    def on_table_edit(self, e):
+        """Save an edited cell, show the stored value in the row, and update the folder list and item panel."""
+        row, field = e.args.get('data') or {}, e.args.get('colId')
+        if field not in self.table_editable or not row.get('folder'):
+            return
+        p = Path(row['folder'])
+        try:
+            stored = self.save_table_cell(p, field, e.args.get('newValue'))
+        except OSError as err:
+            ui.notify(f'Not saved: {err}', type='negative')
+            stored = {field: e.args.get('oldValue')}  # Put back what is on disk
+        self.table.run_grid_method('applyTransaction', {'update': [row | stored]})
+        self.paint_folder()
+        if p == self.item:
+            self.item_info.refresh()
 
     @ui.refreshable_method
     def folder(self):
@@ -572,6 +652,13 @@ class ReportPage:
             ui.label(self.no_item_text)
             return
         self.item_panel(s)
+
+    @ui.refreshable_method
+    def item_summary(self):
+        if self.item is None:
+            ui.label(self.no_item_text)
+            return
+        self.summary_panel(self.item)
 
     # --- Task cards ------------------------------------------------------------------------------------------
 
@@ -933,7 +1020,8 @@ class ReportPage:
         r = self.view['run']
         path = r.report() if r else None
         if path is None:
-            ui.label('No report (index.html) in this run yet.')
+            noun = self.items_noun.removesuffix('s')
+            ui.label('This run has no report (index.html) yet.' if r else f'There are no reports for this {noun} yet.')
             return
         if notice := self.report_notice(r):
             ui.label(notice).classes('text-xs text-orange-9')
@@ -948,12 +1036,39 @@ class ReportPage:
     @ui.refreshable_method
     def files(self):
         r = self.view['run']
+        if r and r.dir.is_dir():
+            from mccs_data_qa.compress_reports import RUN_EXCLUDE_EXT
+
+            item = self.item_of(r.dir)
+            name = f'{item.name}_{self.run_name(r.dir).replace("/", "_")}'
+            ui.button(
+                'Download run', icon='folder_zip',
+                on_click=lambda: download_zip(r.dir, name, item.parent, RUN_EXCLUDE_EXT, self.run_name(r.dir)),
+            ).props('flat dense no-caps').tooltip(
+                f'Downloads every file below as a zip, less the large data files ({", ".join(RUN_EXCLUDE_EXT)})'
+            )
         for p in sorted(r.dir.rglob('*')) if r else []:
             if p.is_file():
                 ui.link(p.relative_to(r.dir).as_posix(), url(p), new_tab=True)
 
+    def on_tab_change(self):
+        # Opening Reports with no run picked yet shows the item's first report (the calibration summary on a set
+        # that has one), rather than an empty tab
+        if self.tabs.value in (self.t_report, self.t_report.props['name']) and self.view['run'] is None:
+            if self.item is not None and (r := self.default_run(self.item)):
+                self.set_run(r)
+        self.pick_options_update()
+
+    def default_run(self, item: Path) -> Run | None:
+        """The run the Reports tab opens on when none is picked: the first of runs_of() with a report."""
+        return next((self.run_for(d) for d in self.runs_of(item) if self.has_report(d)), None)
+
+    def on_summary_tab(self) -> bool:
+        return self.t_summary is not None and self.tabs.value in (self.t_summary, self.summary_tab)
+
     def on_item_tab(self) -> bool:
-        return self.tabs.value in (self.t_item, self.item_tab)
+        """On the item's own tabs (item or summary), rather than a run's."""
+        return self.tabs.value in (self.t_item, self.item_tab) or self.on_summary_tab()
 
     def pick_options_update(self):
         """List the item's summary (the Item tab) and its runs in the run picker."""
@@ -983,7 +1098,7 @@ class ReportPage:
 
     def show(self, r: Run | None, tab=None):
         if r is None:
-            ui.notify('Not run from the UI yet')
+            ui.notify('It has not been run from the UI yet')
             return
         self.set_run(r)
         self.tabs.set_value(tab or (self.t_report if r.status == 'done' else self.t_log))

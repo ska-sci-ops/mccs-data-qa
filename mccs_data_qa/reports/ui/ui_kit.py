@@ -6,18 +6,22 @@ search boxes and tables, forms built from argparse parsers, QA-mark rows, tag ed
 log viewer that follows a run, and the Queue menu of the job queues.
 """
 
+import contextlib
 import functools
 import json
 import re
 import shlex
 import subprocess
+import tempfile
+import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import quote
 
-from nicegui import app, ui
+from nicegui import app, run, ui
 
 from mccs_data_qa.reports.ui.argparse_form import Field
 from mccs_data_qa.reports.ui.jobs import (
@@ -89,6 +93,50 @@ def url(path: Path) -> str:
     return f'files{quote(path.resolve().as_posix())}?v={path.stat().st_mtime_ns}'
 
 
+DOWNLOADS = Path(tempfile.gettempdir()) / 'mccs-report-ui-downloads'  # Zips made for download, kept an hour
+DOWNLOAD_KEEP_S = 3600
+
+
+def _write_zip(src: Path, name: str, arc_root: Path, exclude: tuple[str, ...]) -> tuple[Path, int]:
+    """Zip src to a fresh file under DOWNLOADS, removing zips older than DOWNLOAD_KEEP_S; (zip, files in it)."""
+    from mccs_data_qa.compress_reports import zip_folder
+
+    DOWNLOADS.mkdir(exist_ok=True)
+    for old in DOWNLOADS.glob('*/*.zip'):
+        if time.time() - old.stat().st_mtime > DOWNLOAD_KEEP_S:
+            old.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # Another UI's zip, or a file left beside it
+                old.parent.rmdir()
+    out = DOWNLOADS / uuid.uuid4().hex / f'{name}.zip'
+    out.parent.mkdir()
+    return out, zip_folder(src, out, arc_root, exclude)
+
+
+async def download_zip(src: Path, name: str, arc_root: Path, exclude: tuple[str, ...], what: str):
+    """Zip a folder in a worker thread, outside the set's folders, and send it to the browser as <name>.zip.
+
+    Args:
+        src: Folder to zip.
+        name: Download file name, without .zip.
+        arc_root: Paths in the zip are relative to this, e.g. the set's parent, so it unzips into <set>/reports/.
+        exclude: File endings left out (see compress_reports).
+        what: What is zipped, for the notices, e.g. 'the reports of set_2026-12-11_164'.
+    """
+    # In the page's layout: the button's own slot may be rebuilt while the zip is written (see in_page())
+    with ui.context.client.layout:
+        ui.notify(f'Zipping {what}…')
+        try:
+            out, n = await run.io_bound(_write_zip, src, name, arc_root, exclude)
+        except OSError as err:
+            ui.notify(f'Not zipped: {err}', type='negative')
+            return
+        if not n:
+            ui.notify(f'There is nothing to download in {what}', type='warning')
+            return
+        ui.download.file(out, out.name, 'application/zip')
+        ui.notify(f'{out.name}: {n} files, {out.stat().st_size / 1e6:.1f} MB')
+
+
 def brand(title: str):
     """SKAO logo and the page title, at the start of a page's header."""
     ui.html((HERE.parent / 'skao_logo.svg').read_text(), sanitize=False).classes('skao-logo w-20 mx-2')
@@ -102,6 +150,25 @@ def nav_button(text: str, icon: str, tip: str, target: str, active: bool = False
     if active:
         btn.classes('nav-active').props('aria-current=page')
     return btn.tooltip(f'{tip} (this page)' if active else tip)
+
+
+def nav_menu(text: str, icon: str, tip: str, entries: list[tuple[str, str, str, str, bool]]):
+    """Header menu of page links, each entry (text, icon, tooltip, target, active). Marked like nav_button() when one
+    of its pages is shown."""
+    active = any(e[4] for e in entries)
+    with ui.button(text, icon=icon).props('flat no-caps color=white icon-right=arrow_drop_down') as btn:
+        if active:
+            btn.classes('nav-active').props('aria-current=page')
+        btn.tooltip(tip)
+        with ui.menu():
+            for e_text, e_icon, e_tip, target, here in entries:
+                with ui.menu_item(on_click=lambda t=target: ui.navigate.to(t)).classes(
+                    'font-bold' if here else ''
+                ).tooltip(f'{e_tip} (this page)' if here else e_tip):
+                    with ui.item_section().props('avatar'):
+                        ui.icon(e_icon)
+                    ui.item_section(e_text)
+    return btn
 
 
 def git_source(path: Path) -> str:
@@ -161,7 +228,7 @@ def about_dialog(title: str, packages: tuple[str, ...], changelog: Path | None =
             with ui.scroll_area().classes('w-full h-[55vh] border rounded'):
                 ui.markdown(changelog.read_text()).classes('px-4 changelog')
         else:
-            ui.label('No changelog in this install.').classes('text-xs text-grey-7')
+            ui.label('This install has no changelog.').classes('text-xs text-grey-7')
     dialog.on('hide', dialog.delete)  # Built per open, so drop it once closed
     dialog.open()
 
@@ -196,6 +263,22 @@ def search_table(columns: list[dict], rows: list[dict]):
     """Dense table with a search box above it, keeping the rows with the text in any column."""
     box = search_input('Search the table').classes('w-64')
     return ui.table(columns=columns, rows=rows).props('dense flat').classes('w-full').bind_filter_from(box, 'value')
+
+
+def in_page(handler: Callable) -> Callable:
+    """Run an async click handler in the page's layout instead of the clicked button's slot.
+
+    A button inside a refreshable list (a row of runs, say) is deleted when the list is rebuilt, which a timer can
+    do while the handler awaits a dialog or a file operation. ui.notify() or a dialog made after that would then
+    raise "The parent element this slot belongs to has been deleted". The page layout outlives any such rebuild.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(*args, **kwargs):
+        with ui.context.client.layout:
+            return await handler(*args, **kwargs)
+
+    return wrapper
 
 
 async def confirm(
@@ -280,7 +363,7 @@ def reviewer_chip(about: Callable[[], None] | None = None):
 
     with btn, ui.menu().classes('p-3 w-64') as menu:
         ui.label('Reviewer initials').classes('eyebrow')
-        ui.label('Recorded with your QA marks, in this browser.').classes('text-xs text-grey-7')
+        ui.label('They are recorded with your QA marks, in this browser.').classes('text-xs text-grey-7')
         ui.input(placeholder='e.g. AB', on_change=show).bind_value(store, 'initials').props('dense autofocus')
         if about is not None:
             ui.separator().classes('my-2')
@@ -496,7 +579,7 @@ def set_max_jobs(queue: JobQueue, n):
     queue.start()
 
 
-def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recently completed jobs'):
+def queue_menu(views: list[QueueView], tooltip: str = 'Shows the running, queued and recently completed jobs'):
     """Header Queue button, the same on every page: a tab per queue, with its jobs at once, then running, queued and
     recently completed jobs, and a badge counting those running or queued."""
     live_rows = []  # (run, label) of each running job, updated by tick()
@@ -609,7 +692,7 @@ def queue_menu(views: list[QueueView], tooltip: str = 'Running, queued and recen
         with ui.menu().classes('p-4').style('width: 640px; max-width: 95vw') as menu:
             with ui.row().classes('w-full justify-end'):
                 mem = ui.label().classes('text-xs text-grey-7').tooltip(
-                    'Memory in use, of the container limit if it has one, else of the machine'
+                    'Shows the memory in use, as a share of the container limit if it has one, otherwise of the machine'
                 )
             with ui.tabs().props('dense no-caps align=left').classes('w-full') as tabs:
                 for v in views:

@@ -40,10 +40,10 @@ def test_batch_state(ui, tmp_path):
     night = make_set(ui, tmp_path, 'night', day='Night')
 
     assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('', False, '')
-    assert ui.batch_state(a, 'delay_fit', {}, []) == ('No calibration run picked.', False, '')
-    assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('No calibration run run1.', False, '')
-    assert ui.batch_state(c, 'delay_fit', {}, ['run1'])[0].startswith('Needs a calibration run')
-    assert ui.batch_state(night, 'holo_suncal', {}, [])[0].startswith('Night-time data')
+    assert ui.batch_state(a, 'delay_fit', {}, []) == ('No calibration run is picked.', False, '')
+    assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('The set has no calibration run run1.', False, '')
+    assert ui.batch_state(c, 'delay_fit', {}, ['run1'])[0].startswith('This needs a calibration run')
+    assert ui.batch_state(night, 'holo_suncal', {}, [])[0].startswith('The data were taken at night')
 
     # An existing report is overwritten
     (ui.report_dir(a, 'delay_fit') / 'index.html').parent.mkdir(parents=True)
@@ -55,7 +55,7 @@ def test_batch_state(ui, tmp_path):
     ui.REPORTS.jobs.append(job)
     assert ui.batch_state(b, 'delay_fit', {}, ['run1']) == ('', False, '')
     ui.REPORTS.jobs.append(ui.report_job(a, 'delay_fit', [], ui.run_dir(a, 'delay_fit')))
-    assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('Already queued or running.', True, '')
+    assert ui.batch_state(a, 'delay_fit', {}, ['run1']) == ('It is already queued or running.', True, '')
 
 
 def test_fit_picks(ui, tmp_path):
@@ -72,13 +72,13 @@ def test_fit_picks(ui, tmp_path):
     (ui.report_dir(a, 'delay_fit') / 'run2').mkdir()
     (ui.report_dir(a, 'delay_fit') / 'run2' / 's8-1_delay.cal').touch()
     assert ui.cal_paths(a, [ui.FIT_NEW]) == []
-    assert ui.form_error(a, 'delay_fit', [], []) == 'no calibration run to fit'
+    assert ui.form_error(a, 'delay_fit', [], []) == 'there is no calibration run to fit'
 
 
 def test_compare_picks(ui, tmp_path):
     """A comparison reads two or more picked calibration runs, whether or not they have a delay fit yet."""
     one = make_set(ui, tmp_path, 'one', ['run1'])
-    assert ui.unavailable(one, 'delay_compare') == 'Needs two or more calibration runs to compare.'
+    assert ui.unavailable(one, 'delay_compare') == 'This needs two or more calibration runs to compare.'
 
     a = make_set(ui, tmp_path, 'a', ['run1', 'run2'])
     cal, fits = ui.report_dir(a, 'calibration'), ui.report_dir(a, 'delay_fit')
@@ -232,7 +232,7 @@ def test_batch_compare_all(ui, tmp_path):
     # Never compared: ticked, nothing to overwrite
     assert ui.batch_state(a, 'delay_compare', {}, [ui.FIT_ALL]) == ('', False, '')
     assert ui.batch_state(b, 'delay_compare', {}, [ui.FIT_ALL]) == ('', False, '')
-    assert ui.batch_state(one, 'delay_compare', {}, [ui.FIT_ALL])[0] == 'Needs two or more calibration runs to compare.'
+    assert ui.batch_state(one, 'delay_compare', {}, [ui.FIT_ALL])[0] == 'This needs two or more calibration runs to compare.'
     assert set(ui.cal_paths(b, [ui.FIT_ALL])) == {ui.report_dir(b, 'calibration') / n for n in 'xyz'}
 
     # Compared both runs since they were calibrated: up to date, so unticked

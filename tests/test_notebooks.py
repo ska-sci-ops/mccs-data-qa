@@ -48,7 +48,7 @@ def test_inject_parameters():
 
 def test_templates(tmp_path):
     builtin = nbs.templates()
-    assert {'set_overview', 'cal_compare', 'diagnose_trends', 'blank'} <= set(builtin)
+    assert {'set_overview', 'cal_compare', 'diagnose_trends', 'blank', 'compare_sets', 'blank_sets'} <= set(builtin)
     assert builtin['set_overview'].title == 'Set overview'
     # A user folder adds templates, and replaces a built-in one of the same name; '_' files are skipped
     (tmp_path / 'mine.py').write_text(TEMPLATE)
@@ -58,11 +58,55 @@ def test_templates(tmp_path):
     assert found['mine'].title == 'My analysis' and found['mine'].description == 'Does a thing to a set.'
     assert found['blank'].path == tmp_path / 'blank.py'
     assert '_helper' not in found
-    # Every built-in template has a parameters cell taking the UI's parameters
+    # Every built-in template has a parameters cell taking the UI's parameters: of one set, or of several
     for t in builtin.values():
         cell = next(c for c in nbs.read_template(t.path).cells if 'parameters' in tags(c))
-        for p in ('SET_DIR', 'RUN', 'CAL_RUN', 'STATIONS', 'DB_DIR'):
+        names = ('SET_DIRS', 'STATIONS', 'DB_DIR') if t.multi else ('SET_DIR', 'RUN', 'CAL_RUN', 'STATIONS', 'DB_DIR')
+        for p in names:
             assert f'{p} = ' in cell.source, (t.name, p)
+    # The Notebook button lists the templates on one set, the Analyse button those on several
+    assert {'compare_sets', 'blank_sets'} <= set(nbs.templates(multi=True))
+    assert not {'compare_sets', 'blank_sets'} & set(nbs.templates(multi=False))
+    assert 'set_overview' in nbs.templates(multi=False)
+
+
+def test_sets_label(tmp_path):
+    assert nbs.sets_label(['20260915144', '20260916150']) == '20260915144_20260916150'
+    assert nbs.sets_label([str(i) for i in range(5)]) == '0-4_5sets'
+    path = nbs.notebook_path(tmp_path, nbs.COMPARE_DIR, 'compare_sets', nbs.sets_label(['1', '2']))
+    assert path == tmp_path / 'compare' / 'compare_sets_1_2.ipynb'
+
+
+TRIO = ['s8-1', 's9-1', 's10-3']
+OTHERS = ['s8-2', 's8-3', 's9-2', 's10-1']
+
+
+def test_station_coverage():
+    # Seven sets of the same three stations and one of others: no station in common, one odd set
+    sets = {f'set_{i}': TRIO for i in range(7)} | {'set_odd': OTHERS}
+    cov = nbs.station_coverage(sets)
+    assert cov.common == [] and cov.most == TRIO and cov.odd == ['set_odd'] and cov.rest_common == TRIO
+    # One set lacks a station: the others share it, all share the rest
+    cov = nbs.station_coverage({'a': TRIO, 'b': TRIO, 'c': ['s8-1', 's9-1']})
+    assert cov.common == ['s8-1', 's9-1'] and cov.most == TRIO and cov.odd == ['c']
+    # All alike, or no station in more than half of them
+    assert nbs.station_coverage({'a': TRIO, 'b': TRIO}).odd == []
+    cov = nbs.station_coverage({'a': ['s8-1'], 'b': ['s9-1']})
+    assert cov.most == [] and cov.odd == [] and cov.common == []
+
+
+def test_station_choices():
+    pytest.importorskip('nicegui')
+    from mccs_data_qa.reports.ui.notebook_dialog import station_choices
+
+    dirs = [Path(f'/sweeps/set_{i}') for i in range(7)] + [Path('/sweeps/set_odd')]
+    stations = {d.name: TRIO for d in dirs[:-1]} | {'set_odd': OTHERS}
+    msg, choices, default = station_choices(dirs, stations)
+    assert msg.startswith('These sets have no station in common. set_odd lacks S8-1, S9-1, S10-3')
+    assert default == 'drop' and set(choices) == {'drop', 'most'}
+    assert choices['drop'][1] == dirs[:-1] and choices['drop'][2] == TRIO
+    assert choices['most'][1] == dirs and choices['most'][2] == TRIO
+    assert station_choices(dirs[:3], {d.name: TRIO for d in dirs[:3]}) == ('', {}, None)
 
 
 def test_make_notebook(tmp_path):

@@ -23,17 +23,18 @@ def build_parser() -> argparse.ArgumentParser:
     """Command-line argument parser."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     io = p.add_argument_group('input and output')
-    io.add_argument('--fitdir', required=True, help='Folder of delay fit run folders, from delay_fit_report.py')
+    io.add_argument('--fitdir', required=True, help='Folder that holds the delay fit run folders written by '
+                                                    'delay_fit_report.py')
     io.add_argument(
         '--caldir',
         nargs='+',
-        help='Calibration run folders to compare, two or more; one without a delay fit in --fitdir is fitted first '
+        help='Calibration run folders to compare (two or more); a run without a delay fit in --fitdir is fitted first '
         '(default: every delay fit in --fitdir)',
     )
-    io.add_argument('--outdir', default='delay_compare', help='Output directory for the report')
+    io.add_argument('--outdir', default='delay_compare', help='Directory to write the report to')
     # Only for the antenna position plots of runs fitted here; the report UI fills them in from the set
-    io.add_argument('--datadir', help='Folder of UVX station files, for the reports of runs fitted here')
-    io.add_argument('--eb', default='*', help='Glob pattern for station files')
+    io.add_argument('--datadir', help='Folder that holds the UVX station files, which the reports of runs fitted here need')
+    io.add_argument('--eb', default='*', help='Glob pattern that selects the station files')
     add_fit_args(p)
     return p
 
@@ -52,7 +53,7 @@ def main():
             p.error('Give two or more calibration runs to compare')
         missing = [d for d in args.caldir if not any((fitdir / Path(d).name).glob('*_delay.cal'))]
         if missing:
-            print(f'No delay fit yet for {", ".join(Path(d).name for d in missing)}: fitting them now')
+            print(f'There is no delay fit yet for {", ".join(Path(d).name for d in missing)}: fitting them now')
             try:
                 fit_cal_runs(missing, fitdir, args.datadir, args.eb, args, parse_flag_freqs(p, args.flag_freqs))
             except ValueError as e:
@@ -62,7 +63,7 @@ def main():
         else:
             print(f'Every run already has a delay fit in {fitdir}')
     index_fn = delay_fit_summary(fitdir, args.outdir, compare=True, runs=runs)
-    print(f'Wrote {index_fn}' if index_fn else f'No delay fits in {fitdir}')
+    print(f'Wrote {index_fn}' if index_fn else f'There are no delay fits in {fitdir}')
 
 
 if __name__ == '__main__':

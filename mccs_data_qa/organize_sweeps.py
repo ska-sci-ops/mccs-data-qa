@@ -1,4 +1,4 @@
-""" organize_sweeps.py -- move loose eb-* sweep files into set_<UTC date>_<LST>/ folders (run_... for a single-station
+"""organize_sweeps.py: move loose eb-* sweep files into set_<UTC date>_<LST>/ folders (run_... for a single-station
 run; convert_set.set_folder), adding calibration_set.yaml where missing. """
 
 import argparse
@@ -25,7 +25,7 @@ def main():
         eb_id = name.split('_s')[0]
         if not name.startswith('eb-') or eb_id not in by_eb.index:
             if name.startswith('eb-'):
-                print(f"SKIP {name}: not in sheet")
+                print(f"SKIP {name}: it is not in the sheet")
             continue
         r = by_eb.loc[eb_id]
         dst_dir = set_folder(a.sweeps_dir, r['Set ID'], r['Date (UTC)'], single=n_obs[r['Set ID']] == 1)
@@ -41,7 +41,8 @@ def main():
     for d in sorted(glob.glob(f"{a.sweeps_dir}/set_*_*") + glob.glob(f"{a.sweeps_dir}/run_*_*")):
         if os.path.exists(f"{d}/calibration_set.yaml"):
             continue
-        _, day, lst = os.path.basename(d).split('_')  # set_ or run_<yyyy-mm-dd>_<LST, 0.1 hr>
+        # set_ or run_<yyyy-mm-dd>_<LST, 0.1 hr>, a run perhaps with _<station> after
+        _, day, lst = os.path.basename(d).split('_')[:3]
         set_id = int(day.replace('-', '')) * 1000 + int(lst)
         rows = det[det['Set ID'] == set_id]
         files = {f.split('_s')[0]: f for f in os.listdir(d) if f.endswith('.uvx')}

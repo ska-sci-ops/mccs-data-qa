@@ -8,8 +8,8 @@ Five checks run on each station, each only where the data allow it:
   draws every antenna at its surveyed position, so a misplaced or mis-wired antenna shows a wrong phase
   rather than a wrong position.
 * UV distance, at --freq-mhz, on raw visibilities so that a calibration cannot hide a swap. Each
-  baseline's normalised correlation is compared with that of baselines of about the same length, which
-  removes the structure of the sky (sinc-like when the Sun is up). Swapped polarisations and dead or
+  baseline's normalized correlation is compared with that of baselines of about the same length, which
+  removes the structure of the sky (sinc-like when the Sun is up). Swapped polarizations and dead or
   noisy inputs stand out.
 * Bandpass, for frequency sweeps: the level and shape of each autocorrelation spectrum against the
   station median.
@@ -44,7 +44,15 @@ import numpy as np
 import pandas as pd
 import pylab as plt
 from loguru import logger
-from mccs_data_qa.reports.delay_fit_report import _plot_delays, add_fit_args, check_channels, parse_ref_ant, pin_phase0
+from mccs_data_qa.reports.delay_fit_report import (
+    MEAN_REF,
+    _plot_delays,
+    add_fit_args,
+    check_channels,
+    fit_station_delays,
+    parse_ref_ant,
+    pin_phase0,
+)
 from mccs_data_qa.reports.holo_suncal import DEFAULT_FREQ_MHZ, MIN_SUN_ALT, aperture_phase_range
 from mccs_data_qa.reports.report import (
     args_table,
@@ -66,7 +74,6 @@ from mccs_data_qa.reports.report import (
 from ska_ost_low_uv import show_version
 from ska_ost_low_uv.io import read_cal
 from ska_ost_low_uv.postx import ApertureArray
-from ska_ost_low_uv.postx.calibration.delay_fit import fit_delays
 from ska_ost_low_uv.postx.calibration.flagging import _resolve_channel_flags, antenna_correlation, flag_channels
 
 # Absolute limits an antenna must also pass, beyond --sigma-thr robust sigma, to fail. Real stations vary
@@ -96,7 +103,7 @@ CHECKS = {
 FINDINGS = {
     'missing': ('Missing from the aperture', 'Dead or disconnected signal chain, or data from another input', 'amp_db'),
     'phase': ('Phase differs from its neighbours', 'Antenna out of position, or cable on the wrong input', 'dphase_deg'),
-    'swap': ('X and Y swapped', 'Polarisations swapped between the antenna and the TPM', 'cross_ratio'),
+    'swap': ('X and Y swapped', 'Polarizations swapped between the antenna and the TPM', 'cross_ratio'),
     'low_corr': ('Low correlation', 'Dead, noisy or mis-wired input', 'corr'),
     'high_corr': ('Excess correlation', 'RFI or crosstalk in the signal chain', 'corr'),
     'no_signal': ('No signal', 'Signal chain off or disconnected', 'no_signal'),
@@ -113,7 +120,7 @@ FINDINGS = {
     'delay_holo': (
         'Delay differs from the station', 'Cable of the wrong length, or antenna out of position', 'delay_dev_ns'
     ),
-    'xy_delay': ('X and Y delays differ', "Delay error in one polarisation's signal chain", 'xy_delay_dev_ns'),
+    'xy_delay': ('X and Y delays differ', "Delay error in one polarization's signal chain", 'xy_delay_dev_ns'),
 }
 # Matrix cell colours, as the QA marks of report_ui: pass, warn, fail, not run, flagged in the station config
 GRADE_HEX = {0: '#71CC98', 1: '#F0EC74', 2: '#FF585D', None: '#E3E6EE', -1: '#8A8F99'}
@@ -432,7 +439,7 @@ def check_uvdist(aa, ants, ant_flags, thr, plotdir):
             ax.scatter(bl[sel], rho[sel, p], s=3, color=colors[c], label=ants[a])
         ax.set_yscale('log')
         ax.set_title(str(aa.p[p]))
-        ax.set_ylabel('Normalised correlation')
+        ax.set_ylabel('Normalized correlation')
     for ax in axes[1]:
         ax.set_xlabel('UV distance [m]')
     axes[0, 0].legend(fontsize=7, markerscale=4)
@@ -493,8 +500,8 @@ def check_bandpass(aa, ants, ant_flags, thr, lim, chan_flags, plotdir):
     fig.suptitle(f'{aa.name} bandpasses')
     stem = _save(aa.name, plotdir, 'bandpass')
     caption = (
-        f'{aa.name}. Above, each antenna against the station median; below, the spectra, with the worst failed '
-        'antennas coloured. Channels with RFI or bad timestamps are blank.'
+        f'{aa.name}. The upper panel shows each antenna against the station median, and the lower panel the spectra, '
+        'with the worst failed antennas coloured. Channels with RFI or bad timestamps are blank.'
     )
     return out, [(stem, caption)]
 
@@ -562,7 +569,7 @@ def check_cal(cal, name, ants, ant_flags, thr, lim, fit_kwargs, zero_phase0, fla
 
     check_channels(cal, name)
     flags = _resolve_channel_flags(cal.gains.frequency.values * u.Hz, flag_freqs)
-    fit = fit_delays(cal, flags, **fit_kwargs)
+    fit = fit_station_delays(cal, flags, **fit_kwargs)
     if zero_phase0:
         fit = pin_phase0(fit, cal.gains.frequency.values.astype('float64'), fit_kwargs['min_coherence'])
     delay_finding = 'delay_holo' if 'holo' in str(cal.method).lower() else 'delay'
@@ -615,11 +622,11 @@ def descriptions(lim: dict, thr: float) -> dict:
             "the Sun up the curve follows the Sun's visibility, a sinc-like series of lobes. Each baseline is "
             'therefore compared with the median of baselines of about the same length, the black line in the '
             'plots, and each antenna is scored by the median of these ratios over all its baselines, which also '
-            'averages over their orientations. A healthy antenna scores about one in each polarisation.</p><p>If '
-            "an antenna's X and Y are swapped, its cross-polarisation products take the strength of the "
+            'averages over their orientations. A healthy antenna scores about one in each polarization.</p><p>If '
+            "an antenna's X and Y are swapped, its cross-polarization products take the strength of the "
             'parallel ones, and the reverse. The ratio of cross to parallel correlation is then about a hundred '
             f'rather than one, and the check reports a swap above {SWAP_RATIO}. An antenna whose correlation '
-            'is low in one polarisation has a dead, noisy or mis-wired input in it; one whose correlation is '
+            'is low in one polarization has a dead, noisy or mis-wired input in it; one whose correlation is '
             'high may be picking up RFI or crosstalk.'
         ),
         'bandpass': (
@@ -647,7 +654,7 @@ def descriptions(lim: dict, thr: float) -> dict:
             'length; with a Sun holography calibration, it may also be an antenna out of position, since the '
             'geometric delay to the Sun is then part of the fitted delay. The difference between the X and Y '
             'delays is normally much the same on every antenna, so an antenna whose difference lies more than '
-            f'{lim["xy_delay_ns"]:g} ns from the station median has a delay error in one polarisation.'
+            f'{lim["xy_delay_ns"]:g} ns from the station median has a delay error in one polarization.'
         ),
         'matrix': (
             'Each row is an antenna and each pair of columns a check, in X and Y. Green means the antenna '
@@ -773,7 +780,7 @@ def diagnose(
         caldir (str): Calibration run folder of `{station}.cal` files, or None to skip the cal check.
         sigma_thr (float): Robust outlier threshold, in sigma.
         limits (dict): Absolute limits, overriding those in `LIMITS`.
-        fit_kwargs (dict): `fit_delays()` options: ref_ant, min_coherence and sigma_thr.
+        fit_kwargs (dict): `fit_station_delays()` options: ref_ant, min_coherence and sigma_thr.
         zero_phase0 (bool): Pin the delay fit phase offsets to 0, see `pin_phase0()`.
         flag_freqs (list): (start, stop) Quantity ranges left out of the bandpass and delay fits.
         ignore_static_flags (bool): Ignore the static antenna flags stored in the UVX files.
@@ -787,7 +794,7 @@ def diagnose(
     plotdir = out / 'plots'
     plotdir.mkdir(parents=True, exist_ok=True)
     lim = LIMITS | (limits or {})
-    fit_kwargs = {'ref_ant': 'auto', 'min_coherence': 0.5, 'sigma_thr': sigma_thr} | (fit_kwargs or {})
+    fit_kwargs = {'ref_ant': MEAN_REF, 'min_coherence': 0.5, 'sigma_thr': sigma_thr} | (fit_kwargs or {})
     all_issues, metas, failed, matrices = [], {}, {}, {}
     plots = {k: {} for k in CHECKS}
     notes = {k: [] for k in CHECKS}
@@ -925,7 +932,7 @@ def diagnose(
     )  # fmt: skip
     summary = (
         '<div class="card"><h2>Failed antennas per station</h2><p>Each count is of antennas that failed the '
-        'check in either polarisation; the last column counts antennas that failed any check.</p>'
+        'check in either polarization; the last column counts antennas that failed any check.</p>'
         f'{counts}</div><div class="card"><h2>Findings</h2><p>Each row is an antenna that failed a check, with '
         'the measured value, the limit it broke and the most likely cause. Antennas flagged in the station '
         'configuration are not checked. The same list is in <a href="issues.csv">issues.csv</a>.</p>'
@@ -962,7 +969,7 @@ def diagnose(
     ]
     badges = ''.join(f'<span class="badge">{html.escape(n)} could not be read</span>' for n in failed)
     index_fn = out / 'index.html'
-    write_report(index_fn, 'Antenna Diagnosis', info, tabs, show_version(), card_extra=badges)
+    write_report(index_fn, 'Antenna diagnosis', info, tabs, show_version(), card_extra=badges)
     return index_fn
 
 
@@ -971,7 +978,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = input_parser(__doc__, outdir='diagnose')
     io = p.add_argument_group('input and output')
     io.add_argument(
-        '--caldir', default=None, help='Calibration run folder of {station}.cal files; without one, no cal check'
+        '--caldir', default=None, help='Calibration run folder that holds the {station}.cal files; without one, '
+                                       'the cal check does not run'
     )
     io.add_argument(
         '--db',
@@ -983,8 +991,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--freq-mhz',
         type=float,
         default=DEFAULT_FREQ_MHZ,
-        help="Frequency (MHz) for the holography, UV distance and time checks: each station's nearest channel, "
-        'or the nearest clean one if that is flagged',
+        help="Frequency (MHz) at which to run the holography, UV distance and time checks; each station uses its "
+        'nearest channel, or the nearest clean one if that is flagged',
     )
     helps = {
         'missing_db': 'Holography: an antenna this many dB below the station median is missing',

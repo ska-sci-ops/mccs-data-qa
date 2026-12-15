@@ -54,6 +54,34 @@ UI_ID = f'{getpass.getuser()}-{HOST}'  # Name of this UI's file in QUEUE_DIR; th
 RUNNING_ELSEWHERE = 'running elsewhere'  # Status of a run another UI on the root started, or a stopped UI left going
 HEARTBEAT = 30  # s between touches of a live run's run.json, so UIs on other machines can tell it is still going
 STALE = 180  # s after its last touch that a run on another machine counts as stopped (network folders cache mtimes)
+
+
+def code_version() -> tuple[str, str]:
+    """(mccs-data-qa's installed version, e.g. '0.9.0'; its git checkout as 'branch @ commit[ + local changes]', or
+    '' if it isn't one), recorded with each run so stale reports can be told apart (see report_state.py)."""
+    import importlib.metadata
+    import subprocess
+
+    try:
+        version = importlib.metadata.version('mccs-data-qa')
+    except importlib.metadata.PackageNotFoundError:
+        version = ''
+    repo = Path(__file__).parents[3]
+
+    def git(*args) -> str:
+        return subprocess.run(['git', '-C', str(repo), *args], check=False, capture_output=True, text=True,
+                              timeout=5).stdout.strip()
+
+    try:
+        commit = git('rev-parse', '--short', 'HEAD') if (repo / '.git').exists() else ''
+        dirty = ' + local changes' if commit and git('status', '--porcelain', '--untracked-files=no') else ''
+        source = f'{git("rev-parse", "--abbrev-ref", "HEAD")} @ {commit}{dirty}' if commit else ''
+    except (OSError, subprocess.SubprocessError):
+        source = ''
+    return version, source
+
+
+VERSION, SOURCE = code_version()  # Of this UI: what its runs are made with
 _stopping = False  # The UI is shutting down, so the runs it kills are interrupted, not failed
 _saved: list = [None]  # The jobs as last saved in this UI's file
 
@@ -112,6 +140,8 @@ class Run:
     host: str = ''  # Machine, process ID and process start time of the script, so other UIs can tell it is going
     pid: int = 0
     pid_started: float = 0.0
+    version: str = ''  # mccs-data-qa version it ran with ('' if recorded before versions were)
+    source: str = ''  # Its git checkout, see code_version()
 
     @property
     def status(self) -> str:
@@ -186,6 +216,8 @@ class Run:
             'host': self.host,
             'pid': self.pid,
             'pid_started': self.pid_started,
+            'version': self.version,
+            'source': self.source,
         }
 
     def save(self):
@@ -223,6 +255,8 @@ class Run:
                 host=meta.get('host', ''),
                 pid=meta.get('pid', 0),
                 pid_started=meta.get('pid_started', 0.0),
+                version=meta.get('version', ''),
+                source=meta.get('source', ''),
             )
         except (OSError, ValueError, KeyError) as err:
             logger.warning(f'Cannot read {path / "run.json"}: {err!r}')
@@ -348,7 +382,8 @@ class JobQueue:
 
     def _start(self, job: Job) -> Run:
         """Start a job's script, in its run folder."""
-        r = Run(job.dir, job.script, job.command_argv(), time.time(), live=True, job=job_spec(job), by=job.by, host=HOST)
+        r = Run(job.dir, job.script, job.command_argv(), time.time(), live=True, job=job_spec(job), by=job.by, host=HOST,
+                version=VERSION, source=SOURCE)
         r.dir.mkdir(parents=True, exist_ok=True)
         r.save()
         self.runs[r.dir] = r
@@ -622,7 +657,8 @@ if __name__ == '__main__':
     import argparse
 
     cli = argparse.ArgumentParser(description='Add the runs from before the job history existed to it.')
-    cli.add_argument('--backfill', type=Path, required=True, metavar='ROOT', help='Folder of calibration sets (--root)')
+    cli.add_argument('--backfill', type=Path, required=True, metavar='ROOT', help='Folder that holds the '
+                                                                                  'calibration sets (--root)')
     root = cli.parse_args().backfill.expanduser().resolve()
     path = root / HISTORY_NAME
     n = backfill(root, path)

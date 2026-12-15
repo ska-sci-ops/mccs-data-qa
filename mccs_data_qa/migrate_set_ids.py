@@ -1,4 +1,5 @@
-""" migrate_set_ids.py -- one-off: rename set<old id>_<date>/ folders to set_<date>_<LST>/, the stable Set IDs (see analyse.set_id).
+"""migrate_set_ids.py: rename the set<old id>_<date>/ folders, once, to set_<date>_<LST>/, the stable Set IDs
+(see analyse.set_id).
 
 Each folder's set is worked out from its UVX files (<EB id>_<station>_sweep.uvx) looked up in the workbook,
 not from the folder name or calibration_set.yaml, which the renumbering may have made wrong. A folder whose
@@ -58,12 +59,12 @@ def plan(sweeps: Path, obs: dict[str, tuple[int, object]]) -> tuple[dict[Path, t
         for f in sorted(d.glob('*.uvx')):
             sets[obs.get(eb_of(f))].append(f)
         unknown = sets.pop(None, [])
-        note = f" ({len(unknown)} UVX not in the workbook, moved with it)" if unknown else ''
+        note = f" ({len(unknown)} UVX files are not in the workbook and move with it)" if unknown else ''
         if not sets:
             skip.append(f"{describe(d)}: no UVX file is in the workbook")
         elif len(sets) > 1:
             parts = ', '.join(f"set{i}: {len(fs)} UVX" for (i, _), fs in sorted(sets.items()))
-            skip.append(f"{describe(d)}: mixed, files from {len(sets)} sets ({parts})")
+            skip.append(f"{describe(d)}: mixed, as it holds files from {len(sets)} sets ({parts})")
         elif (y := yaml_set(d)) not in (None, next(iter(sets))[0]):
             skip.append(f"{describe(d)}: yaml describes set{y} but the files are set{next(iter(sets))[0]}")
         else:
@@ -78,7 +79,7 @@ def plan(sweeps: Path, obs: dict[str, tuple[int, object]]) -> tuple[dict[Path, t
     for (i, date), ds in by_target.items():
         new = Path(set_folder(sweeps, i, date))
         if len(ds) > 1:
-            skip.append(f"{new.name}: duplicate, same set in {'; '.join(map(describe, ds))}")
+            skip.append(f"{new.name}: duplicate, as the same set is in {'; '.join(map(describe, ds))}")
         elif new.exists() and new != ds[0]:
             skip.append(f"{describe(ds[0])}: {new.name} already exists")
         elif new != ds[0]:
@@ -107,7 +108,7 @@ def main():
         print(f"SKIP {s}")
     for old, (_, new) in moves.items():
         print(f"MOVE {old.name} -> {new.name}")
-    summary = f"{len(moves)} to rename, {len(skip)} left for you to sort out"
+    summary = f"{len(moves)} folders need renaming, and {len(skip)} are left for you to sort out"
     if a.dry_run or not moves:
         print(summary + (' (dry run)' if a.dry_run else ''))
         return
