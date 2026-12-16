@@ -13,16 +13,21 @@ args = sys.argv[1:]
 assert args[0] == 'copy', args
 real = lambda p: p.replace('SKAO:/aa05/mccs-spider-search/db', os.environ['FAKE_REMOTE']).rstrip('/')
 src, dst, flags = real(args[1]), real(args[2]), args[3:]
-ex = [flags[i + 1] for i, f in enumerate(flags) if f == '--exclude']
-inc = [flags[i + 1] for i, f in enumerate(flags) if f == '--include']
-hit = lambda rel, pats: any(fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(os.path.basename(rel), p)
-                            or (p.endswith('/**') and rel.startswith(p[:-2])) for p in pats)
+assert '--include' not in flags and '--exclude' not in flags  # rclone applies those in no fixed order
+rules = [flags[i + 1] for i, f in enumerate(flags) if f == '--filter']
+hit = lambda rel, pat: (fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(os.path.basename(rel), pat)
+                        or (pat.endswith('/**') and rel.startswith(pat[:-2])))
+def wanted(rel):  # rclone's --filter: the first rule that matches decides, a file no rule matches is copied
+    for r in rules:
+        if hit(rel, r[2:]):
+            return r[0] == '+'
+    return True
 for root, _, files in os.walk(src):
     for f in files:
         p = os.path.join(root, f)
         rel = os.path.relpath(p, src)
         d = os.path.join(dst, rel)
-        if hit(rel, ex) or (inc and not hit(rel, inc)) or ('--ignore-existing' in flags and os.path.exists(d)):
+        if not wanted(rel) or ('--ignore-existing' in flags and os.path.exists(d)):
             continue
         os.makedirs(os.path.dirname(d), exist_ok=True)
         shutil.copy2(p, d)

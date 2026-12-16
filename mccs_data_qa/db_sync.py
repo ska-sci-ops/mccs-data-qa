@@ -61,9 +61,11 @@ def _rclone(db, *args: str):
 
 def upload(db: str | Path):
     """Copy the database folder to acacia: the merged files over what is there, anything else only if it is new."""
-    ex = [a for e in EXCLUDE for a in ('--exclude', e)]
-    _rclone(db, 'copy', f'{db}/', REMOTE, '--ignore-existing', *ex)
-    _rclone(db, 'copy', f'{db}/', REMOTE, *ex, *[a for m in MERGED for a in ('--include', m)])
+    # --filter rules, not --include and --exclude: rclone applies those in no fixed order. First match wins.
+    skip = [f'- {e}' for e in EXCLUDE]
+    only_merged = [*skip, *(f'+ {m}' for m in MERGED), '- *']
+    _rclone(db, 'copy', f'{db}/', REMOTE, '--ignore-existing', *[a for r in skip for a in ('--filter', r)])
+    _rclone(db, 'copy', f'{db}/', REMOTE, *[a for r in only_merged for a in ('--filter', r)])
 
 
 # ---- Merging
