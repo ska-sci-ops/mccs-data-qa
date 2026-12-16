@@ -43,6 +43,30 @@ latest run on its station that started up to 20 minutes (sweeps) or 26 hours (be
 already wrote an intent, notes, Observer or reference is left alone; the rest are rewritten on each run, so run it
 again after any respider, then upload `db/latest.parquet`.
 
+The Update database menu on Browse sets does the same with **Rescan test_executions** (off by default; it is greyed out where
+`--test-executions-dir` does not exist, so on every server but the MCCS one).
+
+### Syncing with acacia
+
+The MCCS server and the data analysis server both add to the database, so the upload first downloads acacia's `db/`
+and merges it in (`mccs_data_qa/db_sync.py`):
+
+* `latest.parquet`: rows are matched on Observation ID and pb-id; rows on either side are kept, a blank cell is
+  filled from the other side, and a cell with two different values is a **conflict**.
+* `set_tags.json`: a set's tags are the union of both sides'. `events.json`: events are matched on their id; one that
+  differs on the two sides is a conflict.
+* Files only on acacia are downloaded. The workbooks are rebuilt from the merged log, then everything goes up; a file
+  already on acacia (e.g. a dated snapshot) is never overwritten, except the merged log, tags, events and workbooks.
+
+On a conflict you choose which value to keep. In the report UI the update stops (status *needs review*, exit code 3),
+Browse sets shows **Resolve conflicts (n)**, and its dialog takes a Local or Acacia choice per row (or for all);
+Apply and upload then runs the update again. From a terminal, `mccs-spider` asks for each conflict (`l`, `r`, or `L`
+or `R` for the rest); `--on-conflict local|remote` settles them all one way for a script. Nothing in `db/` changes
+until every conflict is settled, and `db/.remote/` (the download) is deleted after each update.
+
+The upload uses the `rclone` binary in `db/` (the MCCS server has none installed globally), else `rclone` on the PATH,
+with `db/rclone.conf` if there is one. It never uploads the binary, its config, `*.bak*` files or `latest.csv`.
+
 A sweep passes QA on its file count: 385 files (64–448), or in daytime 321 (128–448), 298 (128–425) or 362 (64–425).
 
 

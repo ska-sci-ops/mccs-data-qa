@@ -10,3 +10,7 @@ mccs_data_qa/__pycache__/__init__.cpython-311.pyc
 *.pyc
 .nicegui/
 observation_log_cleaned.xlsx
+db/rclone
+db/rclone.conf
+db/.remote/
+db/.sync/

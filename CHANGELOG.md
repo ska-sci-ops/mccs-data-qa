@@ -7,6 +7,16 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
+- Update database syncs with acacia: it downloads acacia's `db/` first and merges it into the local one (rows of
+  `latest.parquet` by Observation ID and pb-id, blanks filled from the other side, tags unioned, events by id), so
+  what the other server added is kept. Where the same cell differs you choose which to keep: the update stops
+  (*needs review*, exit code 3), Browse sets shows *Resolve conflicts*, and *Apply and upload* finishes it; on a
+  terminal `mccs-spider` asks, or takes `--on-conflict local|remote`. The download in `db/.remote/` is deleted after
+  each update. The upload runs `db/rclone` (else `rclone` on the PATH, with `db/rclone.conf` if present), and no longer
+  sends the binary, `*.bak*` files or `latest.csv`. In `mccs_data_qa.db_sync`.
+- Update database > *Rescan test_executions* (off by default; only where `--test-executions-dir` exists, so the MCCS
+  server): runs `mccs-scan-test-executions` before the sync. `mccs-spider` takes `--scan-test-executions`.
+
 - `mccs-scan-test-executions [DIR] [--db db]`: run on the MCCS server (DIR defaults to
   `/home/jovyan/shared/test_executions`), it fills the observation log's *intent*, *notes*, *Observer*
   (`mccs-test-execution`) and *reference* from the notebook runs there, matching each observation to a run by the EB

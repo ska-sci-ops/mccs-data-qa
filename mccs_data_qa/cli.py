@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import subprocess
 import sys
 import re
 import glob
@@ -17,7 +18,7 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from loguru import logger
 
-from . import obslog
+from . import db_sync, obslog, scan_test_executions
 
 # Map of all station IDs
 from .station_ids import sid_map
@@ -499,7 +500,17 @@ def main(argv=None):
     parser.add_argument("--no-skip-existing", dest="skip_existing", action="store_false",
                         help="re-spider every folder instead of skipping those already in latest.parquet")
     parser.add_argument("-j", "--max-workers", type=int, default=8, help="concurrent folders (default: 8)")
-    parser.add_argument("--no-upload", dest="upload", action="store_false", help="skip the rclone upload")
+    parser.add_argument("--no-upload", dest="upload", action="store_false",
+                        help="skip syncing with acacia (download, merge, rclone upload)")
+    parser.add_argument("--scan-test-executions", action="store_true",
+                        help="then fill intent, notes, Observer and reference from the test_executions notebook runs "
+                             "(mccs-scan-test-executions; only on the MCCS server)")
+    parser.add_argument("--test-executions-dir", default=scan_test_executions.ROOT,
+                        help="the test_executions folder (default: %(default)s)")
+    parser.add_argument("--on-conflict", choices=["ask", "local", "remote"], default="ask",
+                        help="when this database and acacia's differ in a cell: ask on the terminal (or, with none, "
+                             "stop with exit code 3 and list the conflicts in <outdir>/.sync for the report UI), or "
+                             "keep the local or the remote value")
     parser.add_argument("--analyse", action="store_true",
                         help="then build the analysis and calibration_sets workbooks (mccs-analyse) before the upload")
     parser.add_argument("--no-spider", dest="spider", action="store_false",
@@ -514,8 +525,19 @@ def main(argv=None):
     now_str = datetime.now().strftime("%Y-%m-%d")
     os.makedirs(args.outdir, exist_ok=True)
     logger.add(f"{args.outdir}/loguru_{now_str}.log", format="<level>{level}</level> | {message}", level="INFO")
-    run_spider(args.datapath, outdir=args.outdir, skip_existing=args.skip_existing, max_workers=args.max_workers,
-               spider=args.spider, check_exists=args.check_exists)
+    if args.spider or args.check_exists:  # Neither: only the scan, sync and upload are left to do
+        run_spider(args.datapath, outdir=args.outdir, skip_existing=args.skip_existing, max_workers=args.max_workers,
+                   spider=args.spider, check_exists=args.check_exists)
+
+    try:
+        if args.scan_test_executions:
+            logger.info(scan_test_executions.run(args.test_executions_dir, args.outdir))
+        if args.upload:  # Merge acacia's copy in first: the other server may have added to it
+            if rc := db_sync.sync(args.outdir, args.on_conflict):
+                sys.exit(rc)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        logger.error(f"{type(exc).__name__}: {exc}")
+        sys.exit(1)
 
     if args.analyse:
         from .analyse import main as analyse
@@ -523,8 +545,12 @@ def main(argv=None):
         analyse(f"{o}/{obslog.NAME}", f"{o}/observation_log_analysis.xlsx", f"{o}/calibration_sets.xlsx")
 
     if args.upload:
-        print("Updating database on acacia")
-        os.system(f"/home/jovyan/shared/Danny/rclone/rclone copy {args.outdir}/ SKAO:/aa05/mccs-spider-search/db")
+        logger.info("Updating database on acacia")
+        try:
+            db_sync.upload(args.outdir)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            logger.error(f"Upload failed ({type(exc).__name__}: {exc}); {args.outdir} is up to date locally")
+            sys.exit(1)
 
 
 if __name__ == "__main__":

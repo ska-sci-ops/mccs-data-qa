@@ -1011,6 +1011,10 @@ def main():
     )
     cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder that holds the eb-* DAQ folders')
     cli.add_argument(
+        '--test-executions-dir', type=Path, default=STATE['test_executions'],
+        help='Folder of notebook runs, which Update database > Rescan test_executions reads (only on the MCCS server)',
+    )
+    cli.add_argument(
         '--tasks',
         type=Path,
         action='append',
@@ -1033,6 +1037,7 @@ def main():
     custom_tasks.load_and_register(custom_tasks.tasks_files(opts.tasks))
     STATE['root'] = opts.root.expanduser().resolve()
     STATE['db'], STATE['daq_dir'] = opts.db.expanduser().resolve(), opts.daq_dir.expanduser()
+    STATE['test_executions'] = opts.test_executions_dir.expanduser()
     jobs.HISTORY = STATE['root'] / jobs.HISTORY_NAME
     STATE['notebook_dir'] = opts.notebook_dir.expanduser().resolve()
     STATE['notebook_templates'] = opts.notebook_templates.expanduser() if opts.notebook_templates else None

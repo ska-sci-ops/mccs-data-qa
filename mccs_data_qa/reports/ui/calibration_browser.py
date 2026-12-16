@@ -12,6 +12,7 @@ from pathlib import Path
 
 from nicegui import app, run, ui
 
+from mccs_data_qa import db_sync
 from mccs_data_qa.reports.ui import calsets
 from mccs_data_qa.reports.ui.argparse_form import (
     PARSERS,
@@ -57,7 +58,7 @@ from mccs_data_qa.reports.ui.ui_kit import (
     tag_select,
 )
 
-SPIDER_FORM = {'new': True, 'check': True, 'all': False, 'upload': True}  # Update database options, by default
+SPIDER_FORM = {'new': True, 'check': True, 'all': False, 'scan': False, 'upload': True}  # Update database options, by default
 _SPIDER: dict[str, dict] = {}  # Update database options per browser, kept across its pages
 
 
@@ -166,21 +167,95 @@ async def sets_page():
             body=f'This rewrites the UVX files and {SET_YAML} in {d}. Its reports are kept.',
         )
 
-    def update_db():
+    def queue_update(*extra: str) -> bool:
+        """Queue mccs-spider on the database; False if an update is already running or queued."""
         d = root / '.update_db'  # Hidden from the folder browser, and outside db/ so it isn't uploaded
         if ((r := TOOLS.runs.get(d)) and r.live) or TOOLS.position(d):
             ui.notify('A database update is already running or queued')
-            return
-        if not (spider['new'] or spider['check']):
-            ui.notify('There is nothing to update: tick Spider new folders or Update file availability')
-            return
-        argv = [str(STATE['daq_dir']), f'--outdir={db}', '--analyse']
-        argv += ['--no-spider'] * (not spider['new']) + ['--no-check-exists'] * (not spider['check'])
-        argv += ['--no-skip-existing'] * (spider['new'] and spider['all'])
-        argv += ['--no-upload'] * (not spider['upload'])
+            return False
+        argv = [str(STATE['daq_dir']), f'--outdir={db}', '--analyse', *extra]
         # Always a new job: finished runs stay in TOOLS.runs, so checking only for a run would never queue another
         TOOLS.add(Job(d, SPIDER, argv, by=reviewer()))
         ui.notify('Updating the database: its log is on the History page')
+        return True
+
+    def update_db():
+        if not (spider['new'] or spider['check'] or spider['scan']):
+            ui.notify('There is nothing to update: tick Spider new folders, Update file availability or Rescan')
+            return
+        extra = ['--no-spider'] * (not spider['new']) + ['--no-check-exists'] * (not spider['check'])
+        extra += ['--no-skip-existing'] * (spider['new'] and spider['all'])
+        extra += ['--scan-test-executions', f'--test-executions-dir={STATE["test_executions"]}'] * spider['scan']
+        extra += ['--no-upload'] * (not spider['upload'])
+        queue_update(*extra)
+
+    async def resolve_conflicts():
+        """Put the cells that differ from acacia's copy to the user, then queue the update again to apply the answers."""
+        todo = db_sync.pending(db)
+        if not todo:
+            check_conflicts()
+            return
+        rows = [{**{k: c[k] for k in ('id', 'file', 'key', 'column', 'local', 'remote')}, 'keep': ''} for c in todo]
+        with ui.dialog().props('full-width') as dialog, ui.card().classes('w-full max-w-6xl'):
+            ui.label(f'{len(rows)} cells differ from acacia').classes('text-h6')
+            ui.label(
+                'The MCCS server and the data analysis server each changed these cells. Choose which value to keep in '
+                'each row (or use the buttons for all); the update then merges, rebuilds the workbooks and uploads.'
+            ).classes('text-xs text-grey-7')
+            grid = ui.aggrid(
+                {
+                    'columnDefs': [
+                        {'field': 'file', 'headerName': 'File', 'width': 120},
+                        {'field': 'key', 'headerName': 'Row', 'flex': 1, 'minWidth': 110},
+                        {'field': 'column', 'headerName': 'Column', 'width': 100},
+                        {'field': 'local', 'headerName': 'Local (this server)', 'flex': 1, 'minWidth': 100},
+                        {'field': 'remote', 'headerName': 'Acacia', 'flex': 1, 'minWidth': 100},
+                        {'field': 'keep', 'headerName': 'Keep', 'width': 100, 'editable': True,
+                         'cellEditor': 'agSelectCellEditor', 'cellEditorParams': {'values': ['Local', 'Acacia']},
+                         'cellClass': 'font-bold'},
+                    ],
+                    'rowData': rows,
+                    'defaultColDef': {'sortable': True, 'filter': True, 'resizable': True},
+                    ':getRowId': 'p => p.data.id',
+                    'singleClickEdit': True,
+                }
+            ).classes('h-96')
+            def update_ok():
+                left = sum(not r['keep'] for r in rows)
+                ok.set_enabled(not left)
+                ok.set_text('Apply and upload' if not left else f'Choose {left} more')
+
+            def keep(e):
+                by_id[e.args['data']['id']]['keep'] = e.args['newValue'] or ''
+                update_ok()
+
+            def keep_all(v: str):
+                for r in rows:
+                    r['keep'] = v
+                grid.run_grid_method('setGridOption', 'rowData', rows)
+                update_ok()
+
+            def apply():
+                db_sync.save_resolutions(db, {r['id']: 'local' if r['keep'] == 'Local' else 'remote' for r in rows})
+                if queue_update('--no-spider', '--no-check-exists'):
+                    dialog.close()
+
+            by_id = {r['id']: r for r in rows}
+            grid.on('cellValueChanged', keep)
+            with ui.row().classes('w-full items-center'):
+                ui.button('Keep all local', on_click=lambda: keep_all('Local')).props('flat dense no-caps')
+                ui.button('Keep all acacia', on_click=lambda: keep_all('Acacia')).props('flat dense no-caps')
+                ui.space()
+                ui.button('Close', on_click=dialog.close).props('flat dense no-caps')
+                ok = ui.button('Apply and upload', icon='cloud_upload', on_click=apply).props('unelevated no-caps')
+            update_ok()
+        dialog.open()
+
+    def check_conflicts():
+        """Show Resolve conflicts while an update waits on the user's choices."""
+        n = len(db_sync.pending(db))
+        resolve.set_text(f'Resolve conflicts ({n})')
+        resolve.set_visibility(bool(n))
 
     async def on_selection():
         """Keep the ticked sets, and say how many on the Analyse button."""
@@ -320,6 +395,10 @@ async def sets_page():
                     ui.label('mccs-convert-set options').classes('eyebrow')
                     ui.label("Every set's Convert button uses these options.").classes('text-xs text-grey-7')
                     options_form(fields, values)
+            resolve = ui.button('Resolve conflicts', icon='merge_type', color='orange-9', on_click=resolve_conflicts).props(
+                'unelevated dense no-caps'
+            ).tooltip('The last update stopped: acacia holds different values in some cells')
+            resolve.set_visibility(False)
             with ui.button('Update database', icon='cloud_sync').props('unelevated dense no-caps'):
                 with ui.menu().classes('p-3 w-96') as db_menu, ui.column().classes('w-full gap-1'):
                     ui.label('Update database').classes('eyebrow')
@@ -335,7 +414,17 @@ async def sets_page():
                     ui.label(
                         'Re-checks which observations in latest.parquet are still on the server, for the On disk column.'
                     ).classes('text-xs text-grey-7 ml-8')
-                    ui.switch('Upload to acacia (rclone)').bind_value(spider, 'upload')
+                    scan_sw = ui.switch('Rescan test_executions').bind_value(spider, 'scan')
+                    scan_sw.set_enabled(Path(STATE['test_executions']).is_dir())
+                    ui.label(
+                        'Fills intent, notes, Observer and reference from the notebook runs in '
+                        f'{STATE["test_executions"]}, which only the MCCS server has.'
+                    ).classes('text-xs text-grey-7 ml-8')
+                    ui.switch('Sync with acacia (download, merge, upload)').bind_value(spider, 'upload')
+                    ui.label(
+                        'Downloads acacia\'s copy first and merges it in, so changes made on the other server are kept; '
+                        'if the same cell differs you choose which value to keep.'
+                    ).classes('text-xs text-grey-7 ml-8')
                     ui.button(
                         'Update now', icon='play_arrow', on_click=lambda: (db_menu.close(), update_db())
                     ).props('unelevated no-caps')
@@ -381,6 +470,7 @@ async def sets_page():
     ui.timer(1.0, refresh_rows)
     ui.timer(WARM_EVERY, warm_rows)
     ui.timer(5.0, reload_if_new)
+    ui.timer(5.0, check_conflicts)
     await ui.context.client.connected()
     await reload_if_new()
     if want in by_id:  # Search for it, and show it below

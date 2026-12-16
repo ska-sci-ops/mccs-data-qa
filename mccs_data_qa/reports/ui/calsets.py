@@ -149,7 +149,8 @@ QA_ICON = {
 
 
 # Settings shared by every user: the sets folder, and the db and DAQ folders for the sets page
-STATE = {'root': DEFAULT_ROOT, 'db': Path('db'), 'daq_dir': Path('/home/jovyan/daq-data')}
+STATE = {'root': DEFAULT_ROOT, 'db': Path('db'), 'daq_dir': Path('/home/jovyan/daq-data'),
+         'test_executions': Path('/home/jovyan/shared/test_executions')}
 
 _NAV: dict[str, dict] = {}  # Per browser, by the id in its cookie; in memory, so reset when the UI restarts
 

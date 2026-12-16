@@ -117,6 +117,9 @@ def script_argv(script: str) -> list[str]:
     return [script] if is_path(script) else ['-m', module_of(script)]
 
 
+NEEDS_REVIEW = 3  # db_sync.NEEDS_REVIEW
+
+
 @dataclass
 class Run:
     """A script run, live or loaded from its run folder."""
@@ -152,6 +155,8 @@ class Run:
             return RUNNING_ELSEWHERE if self.running_elsewhere() else 'interrupted'
         if self.cancelled:
             return 'cancelled'
+        if self.returncode == NEEDS_REVIEW and self.script == 'mccs_data_qa.cli':
+            return 'needs review'  # A database update that stopped on conflicts with acacia
         return 'done' if self.returncode == 0 else f'failed ({self.returncode})'
 
     def running_elsewhere(self) -> bool:

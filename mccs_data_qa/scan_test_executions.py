@@ -125,23 +125,31 @@ def fill(db: pd.DataFrame, ctx: pd.DataFrame) -> int:
     return len(ctx)
 
 
+def run(root: str, db: str = 'db') -> str:
+    """Scan root and fill the observation log in db; returns a summary line."""
+    if not Path(root).is_dir():
+        raise FileNotFoundError(f'{root} is not a folder')
+    log = obslog.latest(db)
+    if not log.exists():
+        raise FileNotFoundError(f'no observation log in {db}: run mccs-spider first')
+    df = obslog.read(log)
+    runs = scan(root)
+    ctx = context(df, runs)
+    n = fill(df, ctx)
+    obslog.write(df, Path(db) / obslog.NAME)
+    return (f'{len(runs)} runs scanned; {len(ctx)} observations matched a run; {n} rows written to '
+            f'{Path(db) / obslog.NAME}')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('root', nargs='?', default=ROOT, help=f'the test_executions folder (default: {ROOT})')
     ap.add_argument('--db', default='db', help='database folder holding latest.parquet (default: db)')
     a = ap.parse_args(argv)
-    if not Path(a.root).is_dir():
-        ap.error(f'{a.root} is not a folder')
-    log = obslog.latest(a.db)
-    if not log.exists():
-        ap.error(f'no observation log in {a.db}: run mccs-spider first')
-    db = obslog.read(log)
-    runs = scan(a.root)
-    ctx = context(db, runs)
-    n = fill(db, ctx)
-    obslog.write(db, Path(a.db) / obslog.NAME)
-    print(f'{len(runs)} runs scanned; {len(ctx)} observations matched a run; {n} rows written to '
-          f'{Path(a.db) / obslog.NAME}')
+    try:
+        print(run(a.root, a.db))
+    except FileNotFoundError as err:
+        ap.error(str(err))
 
 
 if __name__ == '__main__':
