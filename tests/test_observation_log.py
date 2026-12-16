@@ -48,35 +48,90 @@ def test_set_column(tmp_path):
 
 
 def test_local_time_columns(tmp_path):
-    """mccs-analyse writes Perth time and Day/Night after UTC Start, leaving every other column as it was; the
-    Observation log shows them first, working them out for a CSV written before."""
+    """mccs-analyse writes Perth time and Day/Night after UTC Start, leaving every other column as it was (an old
+    latest.csv becomes latest.parquet); the Observation log shows them first, working them out for a log written
+    before."""
     from mccs_data_qa.analyse import LOCAL_COLS, write_local_time
 
     csv = tmp_path / 'latest.csv'
-    text = (
+    csv.write_text(
         'Observation ID,pb-id,Mode,UTC Start,LST start (hr),Station ID\n'
         'eb-1,1792051273856,correlator,2026-11-27 02:00:07.442,14.2,S8-1\n'  # 10:00 AWST
         'eb-2,,beamformer,2026-11-27 13:30:00.000,1.7,S9-1\n'  # 21:30 AWST
         'eb-3,,beamformer,,,\n'
     )
-    csv.write_text(text)
     cols, rows = spider_grid(csv)  # Before: worked out
     assert [c['field'] for c in cols][:6] == ['Observation ID', 'Station ID', 'UTC Start', *LOCAL_COLS,
                                               'LST start (hr)']
     assert [r[LOCAL_COLS[1]] for r in rows] == ['Day', 'Night', None]
 
-    write_local_time(str(csv))
-    after = pd.read_csv(csv, dtype=str, keep_default_na=False)
+    log = write_local_time(str(csv))
+    assert log == tmp_path / 'latest.parquet'
+    after = pd.read_parquet(log)
     assert list(after.columns) == ['Observation ID', 'pb-id', 'Mode', 'UTC Start', *LOCAL_COLS, 'LST start (hr)',
                                    'Station ID']
     assert after['pb-id'][0] == '1792051273856'  # Not turned into a float
-    assert list(after[LOCAL_COLS[0]]) == ['2026-11-27 10:00:07', '2026-11-27 21:30:00', '']
-    assert list(after[LOCAL_COLS[1]]) == ['Day', 'Night', '']
-    once = csv.read_text()
-    write_local_time(str(csv))
-    assert csv.read_text() == once  # Running mccs-analyse again changes nothing
-    _, rows2 = spider_grid(csv)
+    assert after[LOCAL_COLS[0]].tolist()[:2] == ['2026-11-27 10:00:07', '2026-11-27 21:30:00']
+    assert after[LOCAL_COLS[1]].tolist()[:2] == ['Day', 'Night']
+    assert after[LOCAL_COLS[1]].isna().tolist() == [False, False, True]
+    write_local_time(str(log))
+    pd.testing.assert_frame_equal(pd.read_parquet(log), after)  # Running mccs-analyse again changes nothing
+    _, rows2 = spider_grid(log)
     assert [r[LOCAL_COLS[1]] for r in rows2] == ['Day', 'Night', None]
+
+
+def test_obslog(tmp_path):
+    """latest() prefers the Parquet to an old CSV; write() keeps a column of mixed types, as text."""
+    from mccs_data_qa import obslog
+
+    assert obslog.latest(tmp_path) == tmp_path / 'latest.parquet'
+    (tmp_path / 'latest.csv').write_text('a\n1\n')
+    assert obslog.latest(tmp_path) == tmp_path / 'latest.csv'
+    df = pd.DataFrame({'a': [1, 2], 'mixed': ['x', 1.5], 'blank': ['y', None]})
+    obslog.write(df, obslog.latest(tmp_path).with_suffix('.parquet'))
+    assert obslog.latest(tmp_path) == tmp_path / 'latest.parquet'
+    back = obslog.read(tmp_path / 'latest.parquet')
+    assert back['a'].tolist() == [1, 2] and back['mixed'].tolist() == ['x', '1.5']
+    assert back['blank'].isna().tolist() == [False, True]
+
+
+def test_select(tmp_path):
+    """The server filters, searches and sorts like the grid: AG Grid's filter and sort models, and the search words."""
+    import numpy as np
+
+    from mccs_data_qa.reports.ui.observation_log import grid_rows, select
+
+    df = pd.DataFrame({
+        'Observation ID': ['eb-1', 'eb-2', 'eb-3', 'eb-4'], 'Station ID': ['S8-1', 'S9-1', 'S8-1', None],
+        'UTC Start': ['2026-11-27 02:00:07.442', '2026-11-28 13:30:00.000', '2026-11-29 01:00:00.000', None],
+        'Duration (s)': [10.0, 20.0, np.nan, 40.0],
+    })
+    data = {'df': df, 'search': df.astype(object).where(df.notna(), '').astype(str).agg(' '.join, axis=1).str.lower()}
+
+    def ids(**q):
+        return [df['Observation ID'][i] for i in select(data, q)]
+
+    assert ids() == ['eb-1', 'eb-2', 'eb-3', 'eb-4']
+    assert ids(quick='s8-1') == ['eb-1', 'eb-3']
+    assert ids(quick='S8 eb-3') == ['eb-3']  # Every word must match, in any column
+    text = {'filterType': 'text', 'type': 'contains', 'filter': 'S8'}
+    assert ids(filter={'Station ID': text}) == ['eb-1', 'eb-3']
+    assert ids(filter={'Station ID': text | {'type': 'notContains'}}) == ['eb-2', 'eb-4']
+    assert ids(filter={'Station ID': {'filterType': 'text', 'type': 'blank'}}) == ['eb-4']
+    num = {'filterType': 'number', 'type': 'greaterThan', 'filter': 10}
+    assert ids(filter={'Duration (s)': num}) == ['eb-2', 'eb-4']
+    assert ids(filter={'Duration (s)': {'filterType': 'number', 'type': 'inRange', 'filter': 10, 'filterTo': 20}}) == [
+        'eb-1', 'eb-2']
+    day = {'filterType': 'date', 'type': 'equals', 'dateFrom': '2026-11-28 00:00:00'}
+    assert ids(filter={'UTC Start': day}) == ['eb-2']
+    assert ids(filter={'UTC Start': day | {'type': 'greaterThan'}}) == ['eb-3']
+    both = {'filterType': 'number', 'operator': 'OR', 'conditions': [num | {'type': 'lessThan'}, num | {'filter': 30}]}
+    assert ids(filter={'Duration (s)': both}) == ['eb-4']  # Under 10, or over 30
+    assert ids(sort=[{'colId': 'UTC Start', 'sort': 'desc'}]) == ['eb-3', 'eb-2', 'eb-1', 'eb-4']  # Blanks last
+    assert ids(sort=[{'colId': 'Station ID', 'sort': 'asc'}, {'colId': 'Duration (s)', 'sort': 'desc'}]) == [
+        'eb-1', 'eb-3', 'eb-2', 'eb-4']
+    assert ids(quick='s8', sort=[{'colId': 'Duration (s)', 'sort': 'desc'}], filter={'Duration (s)': num | {'filter': 0}}) == ['eb-1']
+    assert grid_rows(df.iloc[:1])[0]['_id'] == 0
 
 
 def test_sweeps_convert_as_runs(tmp_path):

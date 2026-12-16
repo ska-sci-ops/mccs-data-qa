@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mccs-data-qa"
 version = "0.9.0"
-description = "Spider SKA-Low MCCS HDF5 observation metadata into a CSV database, and run QA reports on calibration sets"
+description = "Spider SKA-Low MCCS HDF5 observation metadata into a Parquet database, and run QA reports on calibration sets"
 requires-python = ">=3.9"
 dependencies = [
     "pandas",
@@ -33,8 +33,8 @@ dependencies = [
     "scipy ; python_version >= '3.12'",
     "healpy ; python_version >= '3.12'",
     "jax ; python_version >= '3.12'",
-    # Diagnose writes its per-antenna results as Parquet, for trends across sets
-    "pyarrow>=21 ; python_version >= '3.12'",
+    # The observation log (db/latest.parquet), which the spider writes on the MCCS host too, and Diagnose's per-antenna results
+    "pyarrow",
     # The notebook dialog (reports UI) imports nbformat to build notebooks from templates
     "nbformat ; python_version >= '3.12'",
 ]
@@ -49,6 +49,7 @@ dev = ["pytest"]
 [project.scripts]
 mccs-spider = "mccs_data_qa.cli:main"
 mccs-analyse = "mccs_data_qa.analyse:cli"
+mccs-scan-test-executions = "mccs_data_qa.scan_test_executions:main"
 mccs-convert-set = "mccs_data_qa.convert_set:main"
 mccs-convert-eb = "mccs_data_qa.convert_set:main_eb"
 mccs-report-ui = "mccs_data_qa.reports.ui.report_ui:main"

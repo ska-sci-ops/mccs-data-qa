@@ -1,12 +1,16 @@
-""" spider/analyse.py -- build the observation-log analysis workbook from db/latest.csv.
+""" spider/analyse.py -- build the observation-log analysis workbook from db/latest.parquet.
 
-Run after the spider:  mccs-analyse [latest.csv] [out.xlsx] [calibration.xlsx]
+Run after the spider:  mccs-analyse [latest.parquet] [out.xlsx] [calibration.xlsx]
 Needs: pandas, xlsxwriter.
 """
 
 import os
 import sys
+from pathlib import Path
+
 import pandas as pd
+
+from mccs_data_qa import obslog
 
 HOURS = range(24)
 # Valid sweep file counts: 64-448 (385, night); daytime starts at 128 to avoid the sun,
@@ -34,30 +38,27 @@ def add_derived(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-LOCAL_COLS = ('Perth Local Time (AWST)', 'Day/Night (AWST)')  # Written into latest.csv by write_local_time()
+LOCAL_COLS = ('Perth Local Time (AWST)', 'Day/Night (AWST)')  # Written into the log by write_local_time()
 
 
-def write_local_time(csv: str):
-    """ Add (or refresh) the Perth local time and Day/Night columns of latest.csv, after UTC Start, so the CSV and the
-    Observation log show them beside UTC Start and LST start (hr).
-
-    The CSV is read and written as text, so every other column is written back exactly as the spider wrote it.
-    Written beside it, then swapped in, so the report UI (which polls the file) never reads it half-written.
+def write_local_time(path: str) -> Path:
+    """ Add (or refresh) the Perth local time and Day/Night columns of the log, after UTC Start, so the Observation
+    log shows them beside UTC Start and LST start (hr). Returns the Parquet file written: beside `path`, so an old
+    latest.csv becomes latest.parquet.
     """
-    raw = pd.read_csv(csv, dtype=str, keep_default_na=False)
-    if 'UTC Start' not in raw:
-        return
-    t = pd.to_datetime(raw['UTC Start'].replace('', None), errors='coerce')
-    local = t + pd.Timedelta(hours=8)
-    awst = local.dt.strftime('%Y-%m-%d %H:%M:%S').fillna('')
-    day = ((local.dt.hour >= 6) & (local.dt.hour < 18)).map({True: 'Day', False: 'Night'}).where(local.notna(), '')
-    raw = raw.drop(columns=[c for c in LOCAL_COLS if c in raw])
-    at = raw.columns.get_loc('UTC Start') + 1
-    raw.insert(at, LOCAL_COLS[0], awst)
-    raw.insert(at + 1, LOCAL_COLS[1], day)
-    tmp = f'{csv}.tmp'
-    raw.to_csv(tmp, index=False)
-    os.replace(tmp, csv)
+    out = Path(path).with_suffix('.parquet')
+    df = obslog.read(path)
+    if 'UTC Start' not in df:
+        return out
+    local = pd.to_datetime(df['UTC Start'], errors='coerce') + pd.Timedelta(hours=8)
+    awst = local.dt.strftime('%Y-%m-%d %H:%M:%S')
+    day = ((local.dt.hour >= 6) & (local.dt.hour < 18)).map({True: 'Day', False: 'Night'}).where(local.notna())
+    df = df.drop(columns=[c for c in LOCAL_COLS if c in df])
+    at = df.columns.get_loc('UTC Start') + 1
+    df.insert(at, LOCAL_COLS[0], awst)
+    df.insert(at + 1, LOCAL_COLS[1], day)
+    obslog.write(df, out)
+    return out
 
 
 def volume_summary(df: pd.DataFrame) -> pd.DataFrame:
@@ -167,10 +168,10 @@ def write_calibration_report(df: pd.DataFrame, out: str):
           f"{int((~multi).sum())} single-station runs")
 
 
-def main(csv='db/latest.csv', out='db/observation_log_analysis.xlsx', cal_out='db/calibration_sets.xlsx'):
-    write_local_time(csv)
-    print(f"Wrote {', '.join(LOCAL_COLS)} into {csv}")
-    df = pd.read_csv(csv, keep_default_na=False, na_values=[''], dtype={'Mode': str, 'Sub-mode': str})
+def main(log='db/latest.parquet', out='db/observation_log_analysis.xlsx', cal_out='db/calibration_sets.xlsx'):
+    log = write_local_time(log)
+    print(f"Wrote {', '.join(LOCAL_COLS)} into {log}")
+    df = obslog.read(log)
     df['Mode'] = df['Mode'].fillna('')
     df['Sub-mode'] = df['Sub-mode'].fillna('')   # antenna-bandpass sub-mode is ' ' -- preserved
     df = add_derived(df)

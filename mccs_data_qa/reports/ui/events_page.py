@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 from nicegui import run, ui
 
-from mccs_data_qa import events
+from mccs_data_qa import events, obslog
 from mccs_data_qa.calset import station_key
 from mccs_data_qa.reports.ui.calsets import STATE, nav, set_of
 from mccs_data_qa.reports.ui.report_ui import TITLE, header_nav, queue_views, report_theme
@@ -23,14 +23,14 @@ _STATIONS: dict = {'mtime': None, 'names': []}
 
 
 def known_stations(db: Path) -> list[str]:
-    """Stations in latest.csv, lower case, for the form's picker (read again when the CSV changes)."""
-    csv = db / 'latest.csv'
+    """Stations in the observation log, lower case, for the form's picker (read again when the log changes)."""
+    log = obslog.latest(db)
     try:
-        mtime = csv.stat().st_mtime
+        mtime = log.stat().st_mtime
     except OSError:
         return []
     if mtime != _STATIONS['mtime']:
-        ids = pd.read_csv(csv, usecols=['Station ID'], dtype=str)['Station ID'].dropna()
+        ids = obslog.read(log, columns=['Station ID'], dtype=str)['Station ID'].dropna()
         _STATIONS.update(mtime=mtime, names=events.names(ids))
     return _STATIONS['names']
 

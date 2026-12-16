@@ -1,7 +1,9 @@
 """observation_log.py: The Observation log page (`observations/`) of the report UI.
 
-Every observation mccs-spider recorded in `<db>/latest.csv`, one row each, in a grid filtered like the Calibration
-browser's: search, per-column filters, sort and CSV download. UTC start, Perth local time, Day/Night and LST come
+Every observation mccs-spider recorded in `<db>/latest.parquet`, one row each, in a grid filtered like the Calibration
+browser's: search, per-column filters, sort and CSV download. The log has tens of thousands of rows, so the grid
+pages it from the server (AG Grid's infinite row model): the browser asks for one block of rows at a time, and the
+server sorts, filters and searches them (select()). UTC start, Perth local time, Day/Night and LST come
 first (mccs-analyse writes the local time and Day/Night into the CSV; they are worked out here for older CSVs).
 
 From `<db>/calibration_sets.xlsx`:
@@ -11,14 +13,21 @@ From `<db>/calibration_sets.xlsx`:
   (`mccs-convert-set <set> --obs <observation>`, into run_<date>_<LST>, with _<station> after when the set has other
   observations). The Run column links to the converted run.
 
-Reloads when a database update rewrites the CSV or the workbook. Registered by report_ui.main().
+Reloads when a database update rewrites the log or the workbook. Registered by report_ui.main().
 """
 
+import json
+import operator
+import threading
+from functools import reduce
 from pathlib import Path
 
 import pandas as pd
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 from nicegui import app, run, ui
 
+from mccs_data_qa import obslog
 from mccs_data_qa.analyse import LOCAL_COLS
 from mccs_data_qa.reports.ui import calsets
 from mccs_data_qa.reports.ui.argparse_form import PARSERS, argv_error, build_argv, form_state, load_parser
@@ -74,7 +83,8 @@ def convert_columns() -> list[dict]:
          ':cellRenderer': 'p => p.value ? reportUI.action(p) : ""',
          'headerTooltip': 'Convert a correlator sweep on its own, as a run (options: Convert options)'},
         {'field': '_run', 'headerName': 'Run', 'pinned': 'left', 'width': 190, 'cellClass': 'obs-set-link',
-         'tooltipField': '_run', 'headerTooltip': 'The run the sweep was converted to: click to open it'},
+         'tooltipField': '_run', 'filter': False, 'sortable': False,  # Worked out per request: not filtered on the server
+         'headerTooltip': 'The run the sweep was converted to: click to open it'},
     ]
 
 
@@ -91,14 +101,16 @@ def add_local_time(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def spider_grid(csv: Path, set_col: bool = False) -> tuple[list[dict], list[dict]]:
-    """AG Grid (columns, rows) of a spider CSV, with a column per CSV column, whatever the spider version wrote; the
-    FRONT columns first.
+def read_log(log: Path) -> pd.DataFrame:
+    """The log, with a column per log column whatever the spider version wrote; the FRONT columns first. Its index is
+    each row's position."""
+    df = add_local_time(obslog.read(log)).reset_index(drop=True)
+    return df[[c for c in FRONT if c in df] + [c for c in df.columns if c not in FRONT]]
 
-    With set_col, the Set column, Convert button and Run columns first, for add_sets() and run_state() to fill in.
-    """
-    df = add_local_time(pd.read_csv(csv, low_memory=False, dtype={'pb-id': str, 'pb_id': str}))
-    df = df[[c for c in FRONT if c in df] + [c for c in df.columns if c not in FRONT]]
+
+def grid_columns(df: pd.DataFrame, set_col: bool = False) -> list[dict]:
+    """AG Grid column definitions of the log. With set_col, the Set column, Convert button and Run columns first,
+    for add_sets() and run_state() to fill in."""
     cols = [set_column(), *convert_columns()] if set_col else []
     for name in df.columns:
         col = {'field': name, 'headerName': name, 'tooltipField': name, 'width': 130}
@@ -114,13 +126,25 @@ def spider_grid(csv: Path, set_col: bool = False) -> tuple[list[dict], list[dict
         if name == 'Observation ID':
             col |= {'pinned': 'left', 'width': 210}
         cols.append(col)
+    return cols
+
+
+def grid_rows(df: pd.DataFrame, set_col: bool = False) -> list[dict]:
+    """The log's rows as dicts, each with its position as '_id'; with set_col, the keys add_sets() and run_state()
+    fill in."""
     # NaN isn't valid JSON: blanks go to the grid as null
     rows = df.astype(object).where(df.notna(), None).to_dict('records')
     for i, r in enumerate(rows):
         r['_id'] = i
         if set_col:
             r |= {'_set': None, '_action': None, '_run': None, '_folder': None}
-    return cols, rows
+    return rows
+
+
+def spider_grid(log: Path, set_col: bool = False) -> tuple[list[dict], list[dict]]:
+    """AG Grid (columns, rows) of the log."""
+    df = read_log(log)
+    return grid_columns(df, set_col), grid_rows(df, set_col)
 
 
 def is_sweep(r: dict) -> bool:
@@ -182,11 +206,118 @@ def set_index(xlsx: Path, root: Path) -> tuple[dict, dict[int, Path], dict[int, 
     return obs_sets(details), folders, info
 
 
+CMP = {'equals': operator.eq, 'notEqual': operator.ne, 'lessThan': operator.lt, 'lessThanOrEqual': operator.le,
+       'greaterThan': operator.gt, 'greaterThanOrEqual': operator.ge}
+
+
+def cond_mask(s: pd.Series, f: dict) -> pd.Series:
+    """The rows of a column that match one AG Grid filter condition: {filterType: text|number|date, type, filter...}."""
+    kind, op = f.get('filterType'), f.get('type')
+    if op in ('blank', 'notBlank'):
+        blank = s.isna() | (s.astype(str) == '')
+        return blank if op == 'blank' else ~blank
+    if kind == 'text':
+        x, v = s.astype(str).where(s.notna(), '').str.lower(), str(f.get('filter') or '').lower()
+        return {
+            'contains': lambda: x.str.contains(v, regex=False), 'notContains': lambda: ~x.str.contains(v, regex=False),
+            'equals': lambda: x == v, 'notEqual': lambda: x != v,
+            'startsWith': lambda: x.str.startswith(v), 'endsWith': lambda: x.str.endswith(v),
+        }[op]()
+    if kind == 'date':  # By day, as the grid's date filter does
+        x = pd.to_datetime(s, errors='coerce', format='mixed').dt.normalize()
+        a, b = (pd.Timestamp(f[k]).normalize() if f.get(k) else None for k in ('dateFrom', 'dateTo'))
+    else:
+        x, a, b = pd.to_numeric(s, errors='coerce'), f.get('filter'), f.get('filterTo')
+    return (x >= a) & (x <= b) if op == 'inRange' else CMP[op](x, a)
+
+
+def col_mask(s: pd.Series, f: dict) -> pd.Series:
+    """The rows of a column that match its filter: one condition, or two joined by AND / OR."""
+    conds = f.get('conditions') or [c for c in (f.get('condition1'), f.get('condition2')) if c] or [f]
+    return reduce(operator.or_ if f.get('operator') == 'OR' else operator.and_, [cond_mask(s, c) for c in conds])
+
+
+def select(data: dict, q: dict) -> list[int]:
+    """Positions of the rows a grid request asks for, in order: those matching the column filters (AG Grid's filter
+    model) and every word of the search text, sorted by the sort model [{colId, sort: asc|desc}]."""
+    df = data['df']
+    mask = pd.Series(True, index=df.index)
+    for col, f in (q.get('filter') or {}).items():
+        if col in df:
+            mask &= col_mask(df[col], f)
+    for word in (q.get('quick') or '').lower().split():
+        mask &= data['search'].str.contains(word, regex=False)
+    df = df[mask]
+    sort = [s for s in (q.get('sort') or []) if s['colId'] in df]
+    if sort:
+        df = df.sort_values([s['colId'] for s in sort], ascending=[s['sort'] == 'asc' for s in sort], na_position='last')
+    return df.index.to_list()
+
+
+def log_key(log: Path, xlsx: Path) -> tuple:
+    """What changes when a database update rewrites the log or the workbook."""
+    return log, log.stat().st_mtime, xlsx.stat().st_mtime if xlsx.exists() else None
+
+
+LOG: dict = {'data': None}  # The log as the grid pages it (load_log()), shared by every browser
+_LOAD = threading.Lock()
+
+
+def load_log(log: Path, xlsx: Path, root: Path) -> dict:
+    """The log read for paging, again only when a database update rewrites it or the workbook (blocking: run it in a
+    worker thread).
+
+    Returns:
+        {key, cols (the grid's), df (to filter and sort), rows (one dict each, with its Set and run folder), search
+        (each row's text, lower case), folders, info (as set_index()), error (why the Set column is missing)}
+    """
+    with _LOAD:
+        key = log_key(log, xlsx)
+        if LOG['data'] and LOG['data']['key'] == key:
+            return LOG['data']
+        has_sets = xlsx.exists()
+        df = read_log(log)
+        data = {'key': key, 'cols': grid_columns(df, has_sets), 'df': df, 'rows': grid_rows(df, has_sets),
+                'folders': {}, 'info': {}, 'error': None}
+        if has_sets:
+            try:
+                sets, data['folders'], data['info'] = set_index(xlsx, root)
+                add_sets(data['rows'], sets, data['info'], root)
+            except Exception as err:  # noqa: BLE001  A workbook mid-rewrite: the log is still worth showing
+                data['error'] = f'The Set column is missing because {xlsx.name} cannot be read: {err}'
+            df['_set'] = pd.array([r['_set'] for r in data['rows']], dtype='Int64')
+        text = df.astype(object).where(df.notna(), '').astype(str)
+        data['search'] = text.agg(' '.join, axis=1).str.lower()
+        LOG['data'] = data
+        return data
+
+
+def log_paths() -> tuple[Path, Path, Path]:
+    """The log (latest.parquet, or an old latest.csv until the next database update), the workbook and the sets root."""
+    return obslog.latest(STATE['db']), STATE['db'] / 'calibration_sets.xlsx', STATE['root']
+
+
+@app.post('/observations/page')
+async def observations_block(request: Request):
+    """One block of rows for the grid (report_ui.js's obsDatasource): {start, end, sort, filter, quick} in, {rows,
+    last} out, last being how many rows match. A sweep's Convert button and run are worked out here, for these rows
+    only."""
+    q = await request.json()
+    log, xlsx, root = log_paths()
+    if not log.exists():
+        raise HTTPException(404, f'There is no {log}')
+    data = await run.io_bound(load_log, log, xlsx, root)
+    pos = select(data, q)
+    existing = calsets.folder_names(root)
+    rows = [r | run_state(r, existing) for r in (data['rows'][i] for i in pos[q['start']:q['end']])]
+    return JSONResponse({'rows': rows, 'last': len(pos)})
+
+
 @ui.page('/observations/')
 async def observations_page():
-    """Observation log: every row of latest.csv in a filterable, sortable grid; sweeps convert as runs."""
-    csv, xlsx, root = STATE['db'] / 'latest.csv', STATE['db'] / 'calibration_sets.xlsx', STATE['root']
-    view = {'mtime': None, 'cols': None, 'n': 0, 'folders': {}, 'info': {}, 'rows': []}
+    """Observation log: every row of the log in a filterable, sortable, paged grid; sweeps convert as runs."""
+    log, xlsx, root = log_paths()
+    view = {'key': None, 'mtime': None, 'cols': None, 'n': 0, 'runs': None, 'quick': ''}
     want = nav().pop('obs_search', None)  # Search text, from the Coverage page
     if CONVERT not in PARSERS:
         load_parser(CONVERT)
@@ -194,8 +325,8 @@ async def observations_page():
 
     def csv_text() -> str:
         if view['mtime']:
-            return f'{csv.name}, updated {ago(view["mtime"][0])} · {view["n"]} observations'
-        return f'{csv.name}, loading…' if csv.exists() else ''
+            return f'{log.name}, updated {ago(view["mtime"])} · {view["n"]} observations'
+        return f'{log.name}, loading…' if log.exists() else ''
 
     def open_dir(d: Path):
         nav().update(dir=d.parent, set=d)
@@ -203,36 +334,44 @@ async def observations_page():
 
     def open_set(set_id: int):
         """Open a set on the Reports page if it is converted, else show it on Browse sets."""
-        folder = view['folders'].get(set_id)
+        data = LOG['data']
+        folder = data['folders'].get(set_id)
         if folder is not None and (Path(folder) / SET_YAML).exists():
             open_dir(Path(folder))
-        elif view['info'].get(set_id, (None, 0))[1] == 1:
+        elif data['info'].get(set_id, (None, 0))[1] == 1:
             ui.notify('This set has one observation: convert it with its Convert button, as a run')
         else:
             nav()['browse_set'] = set_id  # Browse sets filters to it
             ui.navigate.to('../sets/')
 
+    def run_state_key() -> tuple:
+        """What the Convert buttons and Run links depend on: folders on disk, and the conversion jobs."""
+        return (calsets.folder_names(root), tuple((d, r.live, r.returncode) for d, r in TOOLS.runs.items()),
+                tuple(j.dir for j in TOOLS.jobs))
+
     def refresh_rows():
-        """Push the sweep rows whose Convert button or run changed, keeping the grid's filters, sort and scroll."""
-        existing = calsets.folder_names(root)
-        # Only the rows that can have changed: a folder on disk, a job, or a state to clear
-        # TOOLS holds a run's convert folder, <run>/reports/convert
-        tracked = {str(d.parents[1]) for d in [*TOOLS.runs, *(j.dir for j in TOOLS.jobs)] if len(d.parents) > 1}
-        changed = []
-        for r in view['rows']:
-            f = r.get('_folder')
-            if f and (f.rsplit('/', 1)[-1] in existing or f in tracked or r['_action'] not in ('convert', 'missing')):
-                st = run_state(r, existing)
-                if any(r[k] != v for k, v in st.items()):
-                    r.update(st)
-                    changed.append(r)
-        if changed:
-            grid.run_grid_method('applyTransaction', {'update': changed})
+        """Ask the server again for the rows shown, keeping the grid's filters, sort and page."""
+        view['runs'] = run_state_key()
+        grid.run_grid_method('refreshInfiniteCache')
+
+    def check_rows():
+        """Refresh the rows shown when a sweep's Convert button or run changed."""
+        if view['key'] is not None and run_state_key() != view['runs']:
+            refresh_rows()
+
+    def set_datasource():
+        """Start the grid's paging from the first page, with the search text: the grid's context carries it to
+        obsDatasource."""
+        ui.run_javascript(
+            f'const g = getElement({grid.id}).api; g.setGridOption("context", {{quick: {json.dumps(view["quick"])}}});'
+            'g.setGridOption("datasource", reportUI.obsDatasource());'
+        )
 
     async def warm_rows():
-        """Re-read the converted runs' state in a worker thread, so refresh_rows() finds it cached."""
-        await run.io_bound(warm, calsets.warm_sets, root, [Path(r['_folder']) for r in view['rows']
-                                                          if r.get('_folder')])
+        """Re-read the converted runs' state in a worker thread, so the server finds it cached."""
+        if data := LOG['data']:
+            await run.io_bound(warm, calsets.warm_sets, root, [Path(r['_folder']) for r in data['rows']
+                                                               if r.get('_folder')])
 
     async def convert(r: dict):
         d = Path(r['_folder'])
@@ -266,48 +405,61 @@ async def observations_page():
         if col == '_set' and r.get('_set') is not None:
             open_set(r['_set'])
         elif col == '_action' and r.get('_folder'):
-            # The row as the page holds it: the grid's copy may predate the last refresh
-            await convert(view['rows'][r['_id']])
+            # The row as the server holds it, with its state now: the grid's copy may predate the last refresh
+            row = LOG['data']['rows'][r['_id']]
+            await convert(row | run_state(row, calsets.folder_names(root)))
         elif col == '_run' and r.get('_run'):
             open_dir(Path(r['_folder']))
 
     async def reload_if_new():
-        """Reload the grid when the database update rewrites latest.csv or the workbook, keeping its filters and
+        """Reload the grid when the database update rewrites the log or the workbook, keeping its filters and
         sort."""
-        mtime = csv.stat().st_mtime if csv.exists() else None
-        if mtime is None:  # Gone mid-update: keep the rows shown
+        nonlocal log
+        log = obslog.latest(STATE['db'])
+        if not log.exists():  # Gone mid-update: keep the rows shown
             return
-        mtime = (mtime, xlsx.stat().st_mtime if xlsx.exists() else None)
-        if mtime == view['mtime']:
+        key = log_key(log, xlsx)
+        if key == view['key']:
             return
-        first = view['mtime'] is None
-        view['mtime'] = mtime
-        has_sets = xlsx.exists()
+        first = view['key'] is None
+        view['key'] = key
         try:
-            cols, rows = await run.io_bound(spider_grid, csv, has_sets)
+            data = await run.io_bound(load_log, log, xlsx, root)
         finally:
-            grid.run_grid_method('setGridOption', 'loading', False)  # Don't leave the overlay up on a bad CSV
-        if cols != view['cols']:  # New columns only when the spider's changed: resetting them would drop the sort
-            view['cols'] = cols
-            grid.run_grid_method('setGridOption', 'columnDefs', cols)
-        view['rows'] = rows
-        grid.run_grid_method('setGridOption', 'rowData', rows)
-        view['n'] = len(rows)
+            grid.run_grid_method('setGridOption', 'loading', False)  # Don't leave the overlay up on a bad log
+        if data['error']:
+            ui.notify(data['error'], type='warning')
+        if data['cols'] != view['cols']:  # New columns only when the spider's changed: resetting them would drop the sort
+            view['cols'] = data['cols']
+            grid.run_grid_method('setGridOption', 'columnDefs', data['cols'])
+        view['n'], view['mtime'] = len(data['rows']), key[1]
         updated.set_text(csv_text())
         empty.set_visibility(False)
-        if not first:
-            ui.notify(f'Reloaded {len(rows)} observations')
-        if has_sets:  # Then the Set and Convert columns, as the workbook can take several seconds to read the first time
-            try:
-                sets, view['folders'], view['info'] = await run.io_bound(set_index, xlsx, root)
-            except Exception as err:  # noqa: BLE001  A workbook mid-rewrite: the log is still worth showing
-                ui.notify(f'The Set column is missing because {xlsx.name} cannot be read: {err}', type='warning')
-                return
-            add_sets(rows, sets, view['info'], root)
-            existing = calsets.folder_names(root)
-            for r in rows:
-                r.update(run_state(r, existing))
-            grid.run_grid_method('setGridOption', 'rowData', rows)
+        if first:
+            view['runs'] = run_state_key()
+            set_datasource()
+        else:
+            refresh_rows()
+            ui.notify(f'Reloaded {view["n"]} observations')
+
+    def search_changed(e):
+        view['quick'] = e.value or ''
+        if view['key'] is not None:
+            set_datasource()
+
+    async def download():
+        """The rows the grid is filtered, searched and sorted to, as a CSV."""
+        data = LOG['data']
+        if not data:
+            return
+        state = await grid.run_grid_method('getColumnState', timeout=10)
+        q = {
+            'filter': await grid.run_grid_method('getFilterModel', timeout=10), 'quick': view['quick'],
+            'sort': [{'colId': c['colId'], 'sort': c['sort']}
+                     for c in sorted((c for c in state if c.get('sort')), key=lambda c: c.get('sortIndex') or 0)],
+        }
+        out = data['df'].loc[select(data, q), [c['field'] for c in data['cols'] if not c['field'].startswith('_')]]
+        ui.download.content(out.to_csv(index=False).encode(), 'latest.csv', 'text/csv')
 
     report_theme()
     ui.add_css('.ui-grid .obs-set-link { color: var(--q-primary); text-decoration: underline; cursor: pointer; }')
@@ -327,20 +479,17 @@ async def observations_page():
         with ui.row().classes('w-full items-center gap-2'):
             search = (
                 ui.input(placeholder='Search all columns for an EB, station, mode, source…')
-                .props('dense outlined clearable')
+                .props('dense outlined clearable debounce=300')
                 .classes('w-96')
             )
-            search.on_value_change(lambda e: grid.run_grid_method('setGridOption', 'quickFilterText', e.value or ''))
+            search.on_value_change(search_changed)
             ui.button(
                 'Clear filters',
                 icon='filter_alt_off',
                 on_click=lambda: (search.set_value(''), grid.run_grid_method('setFilterModel', None)),
             ).props('flat dense no-caps')
-            ui.button(
-                'CSV',
-                icon='download',
-                on_click=lambda: grid.run_grid_method('exportDataAsCsv', {'fileName': 'latest.csv'}),
-            ).props('flat dense no-caps').tooltip('Download the filtered rows')
+            ui.button('CSV', icon='download', on_click=download).props('flat dense no-caps').tooltip(
+                'Download the filtered rows')
             ui.space()
             updated = ui.label(csv_text()).classes('text-xs text-grey-7')
             with ui.button('Convert options', icon='tune').props('flat dense no-caps'):
@@ -349,16 +498,19 @@ async def observations_page():
                     ui.label("Every sweep's Convert button uses these options, here and on Browse sets.").classes(
                         'text-xs text-grey-7')
                     options_form(fields, values)
-        empty = ui.label(f'There is no {csv} yet: run Update database on the Browse sets page.').classes('text-orange-9')
-        empty.set_visibility(not csv.exists())
+        empty = ui.label(f'There is no {log} yet: run Update database on the Browse sets page.').classes('text-orange-9')
+        empty.set_visibility(not log.exists())
         grid = ui.aggrid(
             {
                 'columnDefs': [],
-                'rowData': [],
-                'loading': csv.exists(),
+                # Paged from the server: the datasource is set with the columns, once the log is read
+                'rowModelType': 'infinite',
+                'cacheBlockSize': 100,
+                'context': {'quick': ''},
                 **GRID_OPTIONS,
+                'loading': log.exists(),
                 'defaultColDef': GRID_OPTIONS['defaultColDef'] | {'filter': 'agTextColumnFilter', 'floatingFilter': True},
-                'suppressFieldDotNotation': True,  # Fields are CSV headers, e.g. 'Duration (s)', not nested paths
+                'suppressFieldDotNotation': True,  # Fields are log headers, e.g. 'Duration (s)', not nested paths
                 ':getRowId': 'p => String(p.data._id)',
                 'pagination': True,
                 'paginationPageSize': 50,
@@ -368,9 +520,9 @@ async def observations_page():
         ).classes('ui-grid w-full').style('height: 75vh')
         grid.on('cellClicked', on_cell)
     ui.timer(5.0, reload_if_new)
-    ui.timer(2.0, refresh_rows)
+    ui.timer(2.0, check_rows)
     ui.timer(WARM_EVERY, warm_rows)
     await ui.context.client.connected()
-    await reload_if_new()
     if want:
-        search.set_value(want)
+        search.set_value(want)  # Before the first load: the search is on the first request
+    await reload_if_new()

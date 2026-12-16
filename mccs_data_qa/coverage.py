@@ -1,7 +1,7 @@
 """coverage.py: Which sweeps were taken, when (date, LST, day or night) and by which stations, for the report UI's
 Coverage page.
 
-From mccs-spider's `latest.csv`, with the derived columns and set grouping of analyse.py, so the numbers match the
+From mccs-spider's `latest.parquet`, with the derived columns and set grouping of analyse.py, so the numbers match the
 analysis workbook. Free of the UI, so notebooks can call it too.
 """
 
@@ -9,14 +9,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from mccs_data_qa import analyse
+from mccs_data_qa import analyse, obslog
 from mccs_data_qa.calset import station_key
 
 
-def read_log(csv: str | Path) -> pd.DataFrame:
-    """latest.csv with analyse.py's derived columns (QA Status, Day/Night, LST Hour Bin, ...)."""
-    df = pd.read_csv(csv, keep_default_na=False, na_values=[''], dtype={'Mode': str, 'Sub-mode': str},
-                     low_memory=False)
+def read_log(path: str | Path) -> pd.DataFrame:
+    """The observation log (obslog.latest()) with analyse.py's derived columns (QA Status, Day/Night, LST Hour Bin, ...)."""
+    df = obslog.read(path, keep_default_na=False, na_values=[''], dtype={'Mode': str, 'Sub-mode': str})
     df['Mode'] = df['Mode'].fillna('')
     df['Sub-mode'] = df['Sub-mode'].fillna('')
     return analyse.add_derived(df)

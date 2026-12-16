@@ -64,6 +64,26 @@
       buttons: ['clear'],
       inRangeInclusive: true,
     }),
+    // Observation log: the grid (infinite row model) asks the server for one block of rows at a time, which the
+    // server sorts and filters (observation_log.py). The search text rides in the grid's context.
+    obsDatasource: () => ({
+      getRows: async (p) => {
+        try {
+          const r = await fetch('page', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              start: p.startRow, end: p.endRow, sort: p.sortModel, filter: p.filterModel, quick: p.context.quick || '',
+            }),
+          });
+          if (!r.ok) throw new Error(r.status);
+          const d = await r.json();
+          p.successCallback(d.rows, d.last);
+        } catch (e) {
+          p.failCallback();
+        }
+      },
+    }),
     setId: (p) => String(p.data.set_id),
     folder: (p) => p.data.folder,
     // Only converted sets can be ticked for Analyse

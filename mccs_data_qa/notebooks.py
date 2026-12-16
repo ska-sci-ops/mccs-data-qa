@@ -8,7 +8,7 @@ papermill does, `make_notebook()` adds a cell tagged `injected-parameters` after
     RUN       the report run shown when the notebook was made, '<task>' or '<task>/<run>', or None
     CAL_RUN   a calibration run name (the shown one, else the newest), or None
     STATIONS  the set's stations
-    DB_DIR    the database folder (latest.csv, set_tags.json, diagnose/), or None
+    DB_DIR    the database folder (latest.parquet, set_tags.json, diagnose/), or None
 
 A template whose parameters cell sets SET_DIRS instead of SET_DIR compares several sets (the Browse sets page's
 Analyse button) and gets these instead:

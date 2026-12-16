@@ -212,7 +212,7 @@ QUEUE_TIP = 'Shows the running, queued and recently completed reports, conversio
 PAGES = {
     '': ('Reports', 'article', 'Run reports on the calibration sets'),
     'sets/': ('Browse sets', 'table_view', 'Browse, convert and update the calibration sets'),
-    'observations/': ('Observation log', 'list_alt', 'Lists every observation mccs-spider found (latest.csv), '
+    'observations/': ('Observation log', 'list_alt', 'Lists every observation mccs-spider found (latest.parquet), '
                                                      'and converts a '
                       'sweep on its own as a run'),
     'health/': ('Station health', 'monitor_heart', "Shows Diagnose's antenna grades across sets: what fails, "
@@ -1007,7 +1007,7 @@ def main():
     )
     cli.add_argument('--port', type=int, default=8080)
     cli.add_argument(
-        '--db', type=Path, default=Path('db'), help='Database folder, which holds latest.csv and calibration_sets.xlsx'
+        '--db', type=Path, default=Path('db'), help='Database folder, which holds latest.parquet and calibration_sets.xlsx'
     )
     cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder that holds the eb-* DAQ folders')
     cli.add_argument(

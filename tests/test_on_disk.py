@@ -17,13 +17,13 @@ def test_on_disk(tmp_path):
     pd.DataFrame(rows).to_csv(db / 'latest.csv', index=False)
 
     cli.run_spider(str(daq), outdir=str(db), spider=False, max_workers=2)
-    df = pd.read_csv(db / 'latest.csv')
+    df = pd.read_parquet(db / 'latest.parquet')
     assert dict(zip(df['Observation ID'], df['on_disk'])) == {'eb-a': True, 'eb-b': False}
 
     # --no-check-exists keeps each row's last check, even once its files are back
     (daq / 'eb-b' / 'ska-low-mccs' / 'pb-1').mkdir(parents=True)
     cli.run_spider(str(daq), outdir=str(db), spider=False, check_exists=False, max_workers=2)
-    assert pd.read_csv(db / 'latest.csv')['on_disk'].tolist() == [True, False]
+    assert pd.read_parquet(db / 'latest.parquet')['on_disk'].tolist() == [True, False]
 
     summary, detail = analyse.calibration_sets(analyse.add_derived(df))
     assert summary['On disk'].tolist() == [1]
@@ -51,5 +51,5 @@ def test_spider_finds_new_pb_in_known_eb(tmp_path):
         db / 'latest.csv', index=False)
 
     cli.run_spider(str(daq), outdir=str(db), max_workers=2)
-    df = pd.read_csv(db / 'latest.csv', dtype={'pb-id': str})
+    df = pd.read_parquet(db / 'latest.parquet')
     assert df['pb-id'].tolist() == ['1792857000000', '1792857663616']

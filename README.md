@@ -4,7 +4,7 @@ These tools catalogue the SKA-Low MCCS observations, check their quality and rep
 five parts:
 
 * mccs_data_qa/ (`mccs-spider`) runs on the MCCS server, extracts the metadata of the HDF5 files and builds the database.
-* mccs_data_qa/analyse.py (`mccs-analyse`) builds the analysis workbook (sweep QA, coverage histograms, calibration sets) from `db/latest.csv`.
+* mccs_data_qa/analyse.py (`mccs-analyse`) builds the analysis workbook (sweep QA, coverage histograms, calibration sets) from `db/latest.parquet`.
 * mccs_data_qa/convert_set.py (`mccs-convert-set`) converts every sweep in a calibration set to UVX, with a `calibration_set.yaml`. `mccs-convert-eb` converts a single EB (execution block). Both take `--lossy [STEP]` to store quantized (lossy) cross-correlations.
 * mccs_data_qa/reports/ holds the QA report scripts for calibration sets (quicklook, StefCal, delay fit and comparison, Sun holography, sensitivity and diagnose), and reports/ui/ (`mccs-report-ui`) holds the web UI that runs them.
 * app.py runs on the SCS server: a simple Panel app to view the MCCS observation database.
@@ -17,17 +17,31 @@ You update the database by running `mccs-spider` on the MCCS server:
 * cd `/home/jovyan/shared/Danny/mccs-spider-search`
 * run `mccs-spider --analyse` (after `uv pip install .`). Add `--no-skip-existing` to spider everything again; `--analyse` also rebuilds the workbooks below.
 
-This spiders the files and writes the database, a CSV file, which is then uploaded to acacia with rclone:
+This spiders the files and writes the database, a Parquet file, which is then uploaded to acacia with rclone:
 
 ```
-rclone copy db/latest.csv SKAO:/aa05/mccs-spider-search/db/
+rclone copy db/latest.parquet SKAO:/aa05/mccs-spider-search/db/
 ```
 
 To build the analysis workbook from the database, run
 
 ```
-mccs-analyse [db/latest.csv] [out.xlsx] [calibration.xlsx]
+mccs-analyse [db/latest.parquet] [out.xlsx] [calibration.xlsx]
 ```
+
+To say which notebook run made each observation, run `mccs-scan-test-executions` on the MCCS server after the spider:
+
+```
+mccs-scan-test-executions [/home/jovyan/shared/test_executions] [--db db]
+```
+
+It reads the run folders (`<notebook>/<station>_<date>_<time>/`, Perth local time, or `<notebook>/multiple_<ts>/<station>/`)
+and fills the observation log's *intent* (from the notebook), *Observer* (`mccs-test-execution`), *reference* (the run
+folder, relative to test_executions) and *notes* (the stations of a scheduled multi-station run, and a calibration's
+`quality.txt`). An observation belongs to the run whose `results.json` or file names give its EB id, otherwise to the
+latest run on its station that started up to 20 minutes (sweeps) or 26 hours (beamformer) before it. A row where someone
+already wrote an intent, notes, Observer or reference is left alone; the rest are rewritten on each run, so run it
+again after any respider, then upload `db/latest.parquet`.
 
 A sweep passes QA on its file count: 385 files (64–448), or in daytime 321 (128–448), 298 (128–425) or 362 (64–425).
 

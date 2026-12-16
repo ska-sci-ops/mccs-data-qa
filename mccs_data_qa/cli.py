@@ -17,6 +17,8 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from loguru import logger
 
+from . import obslog
+
 # Map of all station IDs
 from .station_ids import sid_map
 
@@ -355,14 +357,14 @@ def obs_paths(df: pd.DataFrame, datapath: str) -> list:
 
 def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_workers: int=8,
                spider: bool=True, check_exists: bool=True):
-    """ Run the spider script to create a CSV file.
+    """ Run the spider script to create the Parquet file.
 
     Loops through execution block directories in datapath.
 
     Args:
         datapath: Path to the directory containing eb-* observation folders.
-        outdir: Output directory for CSV files.
-        skip_existing: If True, read latest.csv and skip any folders whose
+        outdir: Output directory for the Parquet files.
+        skip_existing: If True, read latest.parquet and skip any folders whose
                        obs_id is already present, appending new rows to the
                        existing records. Defaults to True.
         max_workers: Number of observation folders to process concurrently.
@@ -370,12 +372,12 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
                      stat calls), so a thread pool overlaps that I/O instead
                      of processing one folder at a time. Defaults to 8.
         spider: If False, spider no new folders: only work on the rows of
-                latest.csv (e.g. to refresh on_disk) and re-save.
+                latest.parquet (e.g. to refresh on_disk) and re-save.
         check_exists: If False, skip re-checking which rows are still on disk:
                       new rows are marked on disk (they were just read) and
                       existing rows keep their last check.
     """
-    skip_existing = skip_existing or not spider  # Without spidering, latest.csv's rows are all there is
+    skip_existing = skip_existing or not spider  # Without spidering, latest.parquet's rows are all there is
     logger.info(f"{'Spidering' if spider else 'Checking files in'} {datapath}...")
     # Match both the old eb-t<date>-<seq> folders and the newer
     # short-alphanumeric eb-<id> folders (e.g. eb-18jjem39q2h9).
@@ -383,7 +385,7 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
 
     # Display-friendly names. Defined here (not just later, near the rename
     # of the newly-spidered df) so it can also be used to normalize whatever
-    # column names happen to already be in latest.csv when we load it below.
+    # column names happen to already be in latest.parquet when we load it below.
     col_names = {
         'lst_start': 'LST start (hr)',
         'obs_duration': 'Duration (s)',
@@ -400,14 +402,13 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
 
     # Load existing records and build a set of already-spidered obs_ids
     existing_df = None
-    done: dict = {}  # obs_id -> pb-ids already in latest.csv ('' = row from before pb-id was recorded)
+    done: dict = {}  # obs_id -> pb-ids already in latest.parquet ('' = row from before pb-id was recorded)
     if skip_existing:
-        latest_csv = os.path.join(outdir, "latest.csv")
-        if os.path.exists(latest_csv):
+        latest = obslog.latest(outdir)  # An old latest.csv is read once, then replaced by latest.parquet
+        if latest.exists():
             try:
-                # pb-ids are numeric strings: read as str or they come back as floats ('1.79e+12')
-                existing_df = pd.read_csv(latest_csv, dtype={'pb-id': str, 'pb_id': str}, low_memory=False)
-                # latest.csv may have been written by an older version of this
+                existing_df = obslog.read(latest)
+                # latest may have been written by an older version of this
                 # script (raw dataclass field names) or a newer one (display
                 # names). Normalize to display names either way -- rename()
                 # silently leaves any column not in col_names untouched, so
@@ -417,9 +418,9 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
                 pbs = existing_df['pb-id'] if 'pb-id' in existing_df else pd.Series('', index=existing_df.index)
                 for obs_id, pb in zip(existing_df[id_col].astype(str), pbs.fillna('')):
                     done.setdefault(obs_id, set()).add(pb)
-                logger.info(f"Loaded {len(existing_df)} existing records from {latest_csv}; skipping those folders.")
+                logger.info(f"Loaded {len(existing_df)} existing records from {latest}; skipping those folders.")
             except Exception as exc:
-                logger.warning(f"Could not read {latest_csv}: {exc}. Spidering all folders.")
+                logger.warning(f"Could not read {latest}: {exc}. Spidering all folders.")
 
     # Filter out already-spidered folders up front (this is what actually
     # keeps a daily incremental run fast -- everything below only ever runs
@@ -453,23 +454,23 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
 
     df = pd.DataFrame(obs_table)
 
-    # Convert floats into string (helps searching). Guard against an empty
-    # DataFrame (e.g. every folder was already in latest.csv, or none had
+    # Round the floats. Guard against an empty
+    # DataFrame (e.g. every folder was already in latest.parquet, or none had
     # readable metadata) -- in that case pd.DataFrame([]) has no columns at
     # all, so df['lst_start'] would raise a KeyError.
     if not df.empty:
-        df['lst_start']    = pd.to_numeric(df['lst_start'], errors='coerce').round(1).astype('str')
-        df['obs_duration'] = pd.to_numeric(df['obs_duration'], errors='coerce').round(3).astype('str')
+        df['lst_start']    = pd.to_numeric(df['lst_start'], errors='coerce').round(1)
+        df['obs_duration'] = pd.to_numeric(df['obs_duration'], errors='coerce').round(3)
 
     # Rename to display-friendly names (col_names is defined earlier, where
-    # it's also used to normalize existing_df loaded from latest.csv).
+    # it's also used to normalize existing_df loaded from latest.parquet).
     df = df.rename(columns=col_names)
 
-    # Merge newly spidered rows with any existing records from latest.csv
+    # Merge newly spidered rows with any existing records from latest.parquet
     if skip_existing and existing_df is not None and not df.empty:
         df = pd.concat([existing_df, df], ignore_index=True)
     elif skip_existing and existing_df is not None and df.empty:
-        logger.info("No new observations found; latest.csv is already up to date.")
+        logger.info("No new observations found; latest.parquet is already up to date.")
         df = existing_df
 
     if df is None or df.empty:
@@ -485,26 +486,26 @@ def run_spider(datapath: str, outdir: str='db', skip_existing: bool=True, max_wo
         df['on_disk'] = df['on_disk'].astype(object).fillna(True).astype(str).str.lower() == 'true'
     logger.info(f"{int(df['on_disk'].sum())} of {len(df)} rows are on disk")
 
-    filename = datetime.now().strftime(f"{outdir}/%Y-%m-%d.csv")
+    filename = datetime.now().strftime(f"{outdir}/%Y-%m-%d.parquet")
     logger.info(f"Saving to {filename}")
-    df.to_csv(filename, index=False)
-    # Save to latest.csv also
-    df.to_csv(f"{outdir}/latest.csv", index=False)
+    obslog.write(df, filename)
+    # Save to latest.parquet also
+    obslog.write(df, f"{outdir}/{obslog.NAME}")
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Create a CSV of single-station observation metadata.")
+    parser = argparse.ArgumentParser(description="Create a Parquet database of single-station observation metadata.")
     parser.add_argument("datapath", nargs="?", default="/home/jovyan/daq-data", help="directory that holds the eb-* folders")
     parser.add_argument("-o", "--outdir", default="db", help="directory to write the database to (default: db)")
     parser.add_argument("--no-skip-existing", dest="skip_existing", action="store_false",
-                        help="re-spider every folder instead of skipping those already in latest.csv")
+                        help="re-spider every folder instead of skipping those already in latest.parquet")
     parser.add_argument("-j", "--max-workers", type=int, default=8, help="concurrent folders (default: 8)")
     parser.add_argument("--no-upload", dest="upload", action="store_false", help="skip the rclone upload")
     parser.add_argument("--analyse", action="store_true",
                         help="then build the analysis and calibration_sets workbooks (mccs-analyse) before the upload")
     parser.add_argument("--no-spider", dest="spider", action="store_false",
-                        help="spider no new folders: only work on the rows already in latest.csv")
+                        help="spider no new folders: only work on the rows already in latest.parquet")
     parser.add_argument("--no-check-exists", dest="check_exists", action="store_false",
-                        help="don't re-check which rows of latest.csv are still on disk")
+                        help="don't re-check which rows of latest.parquet are still on disk")
     args = parser.parse_args(argv)
 
     # Set up logging here, not on import: importing must not reset handlers other libraries keep ids for
@@ -519,7 +520,7 @@ def main(argv=None):
     if args.analyse:
         from .analyse import main as analyse
         o = args.outdir
-        analyse(f"{o}/latest.csv", f"{o}/observation_log_analysis.xlsx", f"{o}/calibration_sets.xlsx")
+        analyse(f"{o}/{obslog.NAME}", f"{o}/observation_log_analysis.xlsx", f"{o}/calibration_sets.xlsx")
 
     if args.upload:
         print("Updating database on acacia")

@@ -7,7 +7,7 @@ pn.extension('tabulator')
 
 def read_db():
     # Read data from file
-    df = pd.read_csv('db/latest.csv')
+    df = pd.read_parquet('db/latest.parquet')
 
     # Select out primary columns to show in UI
     colsel = ['Observation ID', 'Station ID', 'Mode', 'Sub-mode', 'UTC Start', 'LST start (hr)', 'Observer', 'source_name', 'QA', 'n_files', 'size_mb']
@@ -18,8 +18,8 @@ df, df_view = read_db()
 
 #def update_db(event):
 #    print("Updating DB")
-#    os.system("rm ./db/latest.csv")
-#    os.system("rclone copy acacia:/aa05/mccs-spider-search/db/latest.csv ./db/")
+#    os.system("rm ./db/latest.parquet")
+#    os.system("rclone copy acacia:/aa05/mccs-spider-search/db/latest.parquet ./db/")
 #    df, df_view = read_db()
 #    table.value = df_view
 

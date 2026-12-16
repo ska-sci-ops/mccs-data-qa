@@ -1,6 +1,6 @@
 """coverage_page.py: The Coverage page (`coverage/`) of the report UI: which sweeps we have, and when.
 
-From `<db>/latest.csv` (mccs_data_qa/coverage.py), between a start and an end date, for the stations picked:
+From `<db>/latest.parquet` (mccs_data_qa/coverage.py), between a start and an end date, for the stations picked:
 - Every set at its UTC date and LST (or UTC): converted, not converted, or failed QA. Click one to open it.
 - Successful sweeps per LST or UTC hour, by day and night (AWST), and failed ones.
 - Successful sweeps per month and station.
@@ -14,27 +14,27 @@ from pathlib import Path
 import pandas as pd
 from nicegui import run, ui
 
-from mccs_data_qa import analyse, coverage
+from mccs_data_qa import analyse, coverage, obslog
 from mccs_data_qa.reports.ui import events_overlay as eo
 from mccs_data_qa.reports.ui.calsets import SET_YAML, STATE, nav, set_of
 from mccs_data_qa.reports.ui.jobs import ago
 from mccs_data_qa.reports.ui.report_ui import HERE, TITLE, header_nav, queue_views, report_theme
 from mccs_data_qa.reports.ui.ui_kit import GRID_OPTIONS, KIT_CSS, brand, theme_colors
 
-_CACHE: dict = {'mtime': None, 'df': None}  # latest.csv with derived columns, shared by every browser
+_CACHE: dict = {'mtime': None, 'df': None}  # The observation log with derived columns, shared by every browser
 
 
-def read_log(csv: Path) -> pd.DataFrame:
-    """latest.csv with analyse.py's derived columns, read again only when it changes."""
-    mtime = csv.stat().st_mtime
+def read_log(log: Path) -> pd.DataFrame:
+    """The observation log with analyse.py's derived columns, read again only when it changes."""
+    mtime = log.stat().st_mtime
     if mtime != _CACHE['mtime']:
-        _CACHE.update(df=coverage.read_log(csv), mtime=mtime)
+        _CACHE.update(df=coverage.read_log(log), mtime=mtime)
     return _CACHE['df']
 
 
-def build(csv: Path, root: Path, start, end, stations, runs: bool) -> dict:
+def build(log: Path, root: Path, start, end, stations, runs: bool) -> dict:
     """Everything the page shows, for a date range and stations (in a worker thread)."""
-    df = read_log(csv)
+    df = read_log(log)
     sw = coverage.sweeps(df, start, end, stations)
     sets = coverage.set_table(sw, root)
     t = pd.to_datetime(df['UTC Start'], errors='coerce')
@@ -118,7 +118,8 @@ def hist_options(h: pd.DataFrame, colors: dict, axis: str = 'LST') -> dict:
 @ui.page('/coverage/')
 async def coverage_page():
     """Coverage: sweeps by date, LST/UTC and station."""
-    csv, root = STATE['db'] / 'latest.csv', STATE['root']
+    root = STATE['root']
+    log = obslog.latest(STATE['db'])  # latest.parquet, or an old latest.csv until the next database update
     c = theme_colors(KIT_CSS, HERE / 'report_ui.css')
     colors = {'qa_pass': c['qa_pass'], 'qa_fail': c['qa_fail']}
     view = {'mtime': None, 'start': None, 'end': None, 'stations': [], 'runs': False, 'data': None, 'busy': False,
@@ -144,10 +145,12 @@ async def coverage_page():
             ui.navigate.to('../observations/')
 
     async def refresh(force: bool = False):
-        """Rebuild everything for the current filters; reload when the CSV changes."""
-        if not csv.exists():
+        """Rebuild everything for the current filters; reload when the log changes."""
+        nonlocal log
+        log = obslog.latest(STATE['db'])  # A database update may have written latest.parquet since the page opened
+        if not log.exists():
             return
-        mtime = csv.stat().st_mtime
+        mtime = log.stat().st_mtime
         if mtime == view['mtime'] and not force:
             return
         if view['busy']:
@@ -156,14 +159,14 @@ async def coverage_page():
         view['busy'] = True
         spinner.set_visibility(True)
         try:
-            data = await run.io_bound(build, csv, root, view['start'], view['end'], view['stations'], view['runs'])
+            data = await run.io_bound(build, log, root, view['start'], view['end'], view['stations'], view['runs'])
         finally:
             view['busy'] = False
             spinner.set_visibility(False)
         view['mtime'], view['data'] = mtime, data
         station_pick.set_options(data['stations'], value=view['stations'])
         summary.set_text(
-            f'{csv.name}, updated {ago(mtime)} · {data["n_sweeps"]} sweeps in {data["n_sets"]} sets and '
+            f'{log.name}, updated {ago(mtime)} · {data["n_sweeps"]} sweeps in {data["n_sets"]} sets and '
             f'{data["n_runs"]} single-station runs'
         )
         charts.refresh()
@@ -276,9 +279,9 @@ async def coverage_page():
                 'Show sets of one observation (runs) on the set map')
             ui.space()
             spinner = ui.spinner(size='sm')
-            summary = ui.label('Loading…' if csv.exists() else '').classes('text-xs text-grey-7')
-        if not csv.exists():
-            ui.label(f'There is no {csv} yet: run Update database on the Browse sets page.').classes('text-orange-9')
+            summary = ui.label('Loading…' if log.exists() else '').classes('text-xs text-grey-7')
+        if not log.exists():
+            ui.label(f'There is no {log} yet: run Update database on the Browse sets page.').classes('text-orange-9')
         charts()
         tables()
     spinner.set_visibility(False)

@@ -324,7 +324,7 @@ async def sets_page():
                 with ui.menu().classes('p-3 w-96') as db_menu, ui.column().classes('w-full gap-1'):
                     ui.label('Update database').classes('eyebrow')
                     ui.label(
-                        f'Runs mccs-spider on {STATE["daq_dir"]}, then mccs-analyse, rewriting {db}/latest.csv '
+                        f'Runs mccs-spider on {STATE["daq_dir"]}, then mccs-analyse, rewriting {db}/latest.parquet '
                         'and calibration_sets.xlsx. The table reloads when it finishes.'
                     ).classes('text-xs text-grey-7')
                     ui.checkbox('Spider new folders').bind_value(spider, 'new')
@@ -333,7 +333,7 @@ async def sets_page():
                     ).classes('ml-8')
                     ui.checkbox('Update file availability').bind_value(spider, 'check')
                     ui.label(
-                        'Re-checks which observations in latest.csv are still on the server, for the On disk column.'
+                        'Re-checks which observations in latest.parquet are still on the server, for the On disk column.'
                     ).classes('text-xs text-grey-7 ml-8')
                     ui.switch('Upload to acacia (rclone)').bind_value(spider, 'upload')
                     ui.button(

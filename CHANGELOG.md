@@ -7,6 +7,12 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
+- `mccs-scan-test-executions [DIR] [--db db]`: run on the MCCS server (DIR defaults to
+  `/home/jovyan/shared/test_executions`), it fills the observation log's *intent*, *notes*, *Observer*
+  (`mccs-test-execution`) and *reference* from the notebook runs there, matching each observation to a run by the EB
+  id in its `results.json` or file names, else by station and start time. Rows someone filled by hand are left alone.
+  In `mccs_data_qa.scan_test_executions`.
+
 - Trends: *Phase offset (deg)* in the Value menu: each delay fit's phase at zero frequency, less the set's circular
   mean over its unflagged antennas (as the reference antenna can differ between sets), wrapped to ±180.
 
@@ -42,9 +48,18 @@ The report UI shows this file under Reviewer > About.
 
 - Trends: the heatmap's colour scale showed its ends with no decimals, so coherence read "1 to 1"; it now shows
   enough to tell them apart (e.g. 0.85 to 1.00), and coherence stops at 1.
+- Observation log: the grid sent every row (about 15 MB of JSON for 18,780 observations) over the websocket, which
+  could leave it empty behind a proxy. It now pages from the server: the browser asks for 100 rows at a time, and the
+  server sorts, filters and searches. The *Run* column cannot be filtered or sorted on any more, and *CSV* downloads
+  the rows the grid is filtered, searched and sorted to.
 
 ### Changed
 
+- The observation log is now `db/latest.parquet`, not `latest.csv`: `mccs-spider` writes it (and a dated
+  `<date>.parquet`), and `mccs-analyse` and the report UI read it. An old `latest.csv` is still read until the next
+  `mccs-spider` or `mccs-analyse` writes the Parquet, so run one of them once after updating. `pyarrow` is now
+  installed on every Python, for the spider on the MCCS host. `LST start (hr)` and `Duration (s)` are numbers in the
+  log, not text. `update_db.sh` copies `latest.parquet`. In `mccs_data_qa.obslog`.
 - Wording: rewrote the user-facing text (command-line help, tooltips, card descriptions, notices, log messages
   and report captions) so that each line is a sentence with a verb. The text also follows one set of
   conventions: Oxford '-ize' spelling, × for multiplication, sentence-case report titles, and

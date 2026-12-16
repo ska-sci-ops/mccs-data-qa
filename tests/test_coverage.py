@@ -19,11 +19,11 @@ def write_log(path):
     rows.append({'Observation ID': 'eb-7', 'Station ID': 'S8-1', 'Mode': 'beamformer', 'Sub-mode': 'power',
                  'UTC Start': '2026-08-03 14:00:00', 'LST start (hr)': 19.4, 'n_files': 1, 'size_mb': 1.0,
                  'on_disk': True})
-    pd.DataFrame(rows).to_csv(path, index=False)
+    pd.DataFrame(rows).to_parquet(path, index=False)
 
 
 def test_coverage(tmp_path):
-    csv = tmp_path / 'latest.csv'
+    csv = tmp_path / 'latest.parquet'
     write_log(csv)
     df = coverage.read_log(csv)
     sw = coverage.sweeps(df)
@@ -57,7 +57,7 @@ def test_coverage(tmp_path):
 def test_coverage_chart_options(tmp_path):
     from mccs_data_qa.reports.ui import coverage_page
 
-    csv = tmp_path / 'latest.csv'
+    csv = tmp_path / 'latest.parquet'
     write_log(csv)
     df = coverage.read_log(csv)
     sw = coverage.sweeps(df)
