@@ -35,6 +35,8 @@ dependencies = [
     "jax ; python_version >= '3.12'",
     # Diagnose writes its per-antenna results as Parquet, for trends across sets
     "pyarrow>=21 ; python_version >= '3.12'",
+    # The notebook dialog (reports UI) imports nbformat to build notebooks from templates
+    "nbformat ; python_version >= '3.12'",
 ]
 
 [project.optional-dependencies]
