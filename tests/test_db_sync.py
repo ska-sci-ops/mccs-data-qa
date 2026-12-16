@@ -108,11 +108,14 @@ def test_upload(setup):
     assert db_sync.sync(db, 'local') == 0
     (remote / '2026-01-02.parquet').write_text('already on acacia')
     (db / 'x.xlsx').write_text('workbook')
+    (db / 'calibration_sets.parquet').write_text('new sets')
+    (remote / 'calibration_sets.parquet').write_text('old sets')
     (db / 'latest.csv').write_text('old')
     (db / 'latest.csv.bak').write_text('backup')
     db_sync.upload(db)
     assert obslog.read(remote / obslog.NAME).equals(obslog.read(db / obslog.NAME))  # merged log replaces theirs
     assert (remote / 'x.xlsx').read_text() == 'workbook'
+    assert (remote / 'calibration_sets.parquet').read_text() == 'new sets'  # rebuilt from the merged log: replaces theirs
     assert (remote / '2026-01-02.parquet').read_text() == 'already on acacia'  # a snapshot is never overwritten
     assert not any((remote / n).exists() for n in ('rclone', 'latest.csv', 'latest.csv.bak', '.remote', '.sync'))
 
@@ -123,9 +126,12 @@ def test_no_rclone(tmp_path, monkeypatch):
         db_sync.rclone_cmd(tmp_path)
 
 
-def test_spider_cli(setup, tmp_path):
+def test_spider_cli(setup, tmp_path, monkeypatch):
     from mccs_data_qa import cli
 
+    # main() resets the log handlers, which other tests' libraries hold ids of, so leave them alone
+    monkeypatch.setattr(cli.logger, 'remove', lambda *a, **k: None)
+    monkeypatch.setattr(cli.logger, 'add', lambda *a, **k: 0)
     db, remote = setup
     args = ['--no-spider', '--no-check-exists', f'--outdir={db}']
     with pytest.raises(SystemExit) as e:  # conflicts and no terminal: stop before anything is uploaded

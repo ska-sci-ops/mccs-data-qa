@@ -148,8 +148,20 @@ def calibration_sets(df: pd.DataFrame):
     return summary, detail
 
 
+SETS, DETAILS = 'calibration_sets.parquet', 'calibration_set_details.parquet'
+
+
+def set_files(db: str | Path) -> tuple[Path, Path]:
+    """The Parquet files of the calibration sets in a database folder: (the sets, their observations)."""
+    return Path(db) / SETS, Path(db) / DETAILS
+
+
 def write_calibration_report(df: pd.DataFrame, out: str):
+    """Write the calibration sets to the workbook `out` and, beside it, the two Parquet files the report UI reads."""
     summary, detail = calibration_sets(df)
+    sets, details = set_files(Path(out).parent)
+    obslog.write(detail, details)  # The sets last: the page reloads when they change
+    obslog.write(summary, sets)
     # Write beside it, then swap in, so the report UI (which polls the file) never reads it half-written
     tmp = f'{out}.tmp.xlsx'  # pandas checks the extension
     with pd.ExcelWriter(tmp, engine='xlsxwriter', datetime_format='yyyy-mm-dd hh:mm:ss') as xw:

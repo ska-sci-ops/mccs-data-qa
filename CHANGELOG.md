@@ -7,6 +7,11 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
+- The calibration sets are also written as Parquet: `mccs-analyse` writes `calibration_sets.parquet` and
+  `calibration_set_details.parquet` beside `calibration_sets.xlsx`, and the Browse sets and Observation log pages read
+  the Parquet (or an older database's workbook until the next update), which loads faster. `mccs-convert-set` still
+  reads the workbook. Both files go up to acacia.
+
 - Update database syncs with acacia: it downloads acacia's `db/` first and merges it into the local one (rows of
   `latest.parquet` by Observation ID and pb-id, blanks filled from the other side, tags unioned, events by id), so
   what the other server added is kept. Where the same cell differs you choose which to keep: the update stops

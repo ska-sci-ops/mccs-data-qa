@@ -1,6 +1,6 @@
 """calibration_browser.py: The Browse sets page (`sets/`) of the report UI.
 
-Lists every set of several observations in `<db>/calibration_sets.xlsx`, converts a set into `--root` with
+Lists every set of several observations in `<db>/calibration_sets.parquet`, converts a set into `--root` with
 mccs-convert-set, and updates the database (mccs-spider, then mccs-analyse). A single sweep converts on its own, as a
 run, from the Observation log. Tags are edited in the grid's Tags cell or in the panel below it. Converted sets can be
 ticked, and Analyse writes a Jupyter notebook comparing the ticked ones (notebook_dialog.compare_dialog()). These run
@@ -33,6 +33,7 @@ from mccs_data_qa.reports.ui.calsets import (
     convert_dir,
     load_sets,
     save_set_tags,
+    sets_file,
     set_of,
     set_row_state,
     set_tags,
@@ -64,10 +65,11 @@ _SPIDER: dict[str, dict] = {}  # Update database options per browser, kept acros
 
 @ui.page('/sets/')
 async def sets_page():
-    """Browse sets: a grid of calibration_sets.xlsx with a Convert button per set, and the database update."""
+    """Browse sets: a grid of calibration_sets.parquet with a Convert button per set, and the database update."""
     root, db = STATE['root'], STATE['db']
-    xlsx = db / 'calibration_sets.xlsx'
-    # Filled by reload_if_new() once the page is sent: reading the workbook can outlast the page's 3 s response_timeout
+    xlsx = db / 'calibration_sets.xlsx'  # What mccs-convert-set reads
+    sets = lambda: sets_file(db)  # noqa: E731  What this page reads: the Parquet, or an older database's workbook
+    # Filled by reload_if_new() once the page is sent: reading the sets can outlast the page's 3 s response_timeout
     rows, details, by_id = [], {}, {}
     view = {'set': None, 'mtime': None, 'picked': []}  # picked: the ticked rows
     want = nav().pop('browse_set', None)  # A set to show, from the Observation log or Coverage page
@@ -95,16 +97,16 @@ async def sets_page():
             selected.refresh()
 
     async def reload_if_new():
-        """Reload the grid when the database update rewrites calibration_sets.xlsx."""
-        mtime = xlsx.stat().st_mtime if xlsx.exists() else None
+        """Reload the grid when the database update rewrites calibration_sets.parquet."""
+        mtime = sets().stat().st_mtime if sets().exists() else None
         if mtime == view['mtime']:
             return
         first = view['mtime'] is None
         view['mtime'] = mtime
         try:
-            new, det = await run.io_bound(load_sets, xlsx, root)
+            new, det = await run.io_bound(load_sets, sets(), root)
         finally:
-            grid.run_grid_method('setGridOption', 'loading', False)  # Don't leave the overlay up on a bad workbook
+            grid.run_grid_method('setGridOption', 'loading', False)  # Don't leave the overlay up on a bad file
         rows[:] = new
         details.clear()
         details.update(det)
@@ -121,9 +123,9 @@ async def sets_page():
 
     def workbook_text() -> str:
         if view['mtime']:
-            return f'{xlsx.name}, updated {ago(view["mtime"])}'
-        # mtime is only set once reload_if_new() has read the workbook
-        return f'{xlsx.name}, loading…' if xlsx.exists() else f'No {xlsx}'
+            return f'{sets().name}, updated {ago(view["mtime"])}'
+        # mtime is only set once reload_if_new() has read the file
+        return f'{sets().name}, loading…' if sets().exists() else f'No {sets()}'
 
     def open_in_reports(d: Path):
         nav().update(dir=d.parent, set=d)
@@ -404,7 +406,7 @@ async def sets_page():
                     ui.label('Update database').classes('eyebrow')
                     ui.label(
                         f'Runs mccs-spider on {STATE["daq_dir"]}, then mccs-analyse, rewriting {db}/latest.parquet '
-                        'and calibration_sets.xlsx. The table reloads when it finishes.'
+                        'and calibration_sets.parquet (and .xlsx). The table reloads when it finishes.'
                     ).classes('text-xs text-grey-7')
                     ui.checkbox('Spider new folders').bind_value(spider, 'new')
                     ui.switch('Re-spider every folder (slow)').bind_value(spider, 'all').bind_visibility_from(
@@ -428,14 +430,14 @@ async def sets_page():
                     ui.button(
                         'Update now', icon='play_arrow', on_click=lambda: (db_menu.close(), update_db())
                     ).props('unelevated no-caps')
-        empty = ui.label(f'There is no {xlsx} yet: run Update database to build it.').classes('text-orange-9')
-        empty.set_visibility(not xlsx.exists())
+        empty = ui.label(f'There is no {sets()} yet: run Update database to build it.').classes('text-orange-9')
+        empty.set_visibility(not sets().exists())
         grid = ui.aggrid(
             {
                 'columnDefs': set_columns(),
                 'rowData': rows,
-                # Loading overlay until reload_if_new() fills the rows; with no workbook there is nothing to load
-                'loading': xlsx.exists(),
+                # Loading overlay until reload_if_new() fills the rows; with no sets file there is nothing to load
+                'loading': sets().exists(),
                 **GRID_OPTIONS,
                 'defaultColDef': GRID_OPTIONS['defaultColDef'] | {'filter': 'agTextColumnFilter', 'floatingFilter': True},
                 ':getRowId': 'reportUI.setId',

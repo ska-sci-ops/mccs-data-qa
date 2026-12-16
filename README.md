@@ -29,6 +29,10 @@ To build the analysis workbook from the database, run
 mccs-analyse [db/latest.parquet] [out.xlsx] [calibration.xlsx]
 ```
 
+The calibration sets are written to the workbook (`calibration_sets.xlsx`, for reading in Excel) and to two Parquet files
+beside it, which the report UI reads: `calibration_sets.parquet` (one row per set) and `calibration_set_details.parquet`
+(one row per observation of a set). `mccs-convert-set` still reads the workbook.
+
 To say which notebook run made each observation, run `mccs-scan-test-executions` on the MCCS server after the spider:
 
 ```
@@ -91,7 +95,7 @@ You can also convert from the UI. Start it with the database folder, and with th
 mccs-report-ui --root sweeps --db db [--daq-dir /home/jovyan/daq-data]
 ```
 
-Then open **Browse sets** in the header. It lists every set in `db/calibration_sets.xlsx`, with
+Then open **Browse sets** in the header. It lists every set in `db/calibration_sets.parquet`, with
 per-column filters, a search box, CSV export, the set QA mark from the report UI, and a Convert button on each
 row. Conversions go into `--root`, with the Convert options. **Update database** runs `mccs-spider --analyse`
 (the spider, then `mccs-analyse`, then the acacia upload, which a switch can turn off) and reloads the table. Its

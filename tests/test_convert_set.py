@@ -1,4 +1,4 @@
-"""test_convert_set: calibration_sets.xlsx, as written by mccs-analyse, read by the report UI's sets page."""
+"""test_convert_set: calibration_sets.parquet, as written by mccs-analyse, read by the report UI's sets page."""
 
 import pandas as pd
 import pytest
@@ -6,7 +6,7 @@ import pytest
 from mccs_data_qa.analyse import add_derived, write_calibration_report
 from mccs_data_qa.convert_set import build_parser, set_folder
 from mccs_data_qa.reports.ui.argparse_form import build_argv, default_values, form_fields
-from mccs_data_qa.reports.ui.calsets import CONVERT_SET_ARGS, SET_YAML, load_sets
+from mccs_data_qa.reports.ui.calsets import CONVERT_SET_ARGS, SET_YAML, load_sets, sets_file
 from mccs_data_qa.reports.ui.report_ui import set_columns
 
 
@@ -21,10 +21,12 @@ def _sweeps() -> pd.DataFrame:
     return add_derived(pd.DataFrame(rows))
 
 
-def test_sets_page_reads_analyse_workbook(tmp_path):
+def test_sets_page_reads_analyse_parquet(tmp_path):
     xlsx = tmp_path / 'calibration_sets.xlsx'
-    write_calibration_report(_sweeps(), str(xlsx))
-    rows, details = load_sets(xlsx, tmp_path)
+    write_calibration_report(_sweeps(), str(xlsx))  # Writes the workbook and, beside it, the Parquet the page reads
+    assert sets_file(tmp_path).name == 'calibration_sets.parquet'
+    rows, details = load_sets(sets_file(tmp_path), tmp_path)
+    assert (rows, details) == load_sets(xlsx, tmp_path)  # The workbook of an older database reads the same
 
     assert len(rows) == 1
     row = rows[0]
@@ -38,7 +40,7 @@ def test_sets_page_reads_analyse_workbook(tmp_path):
     # Once converted, the row offers a re-convert and shows the set as unreviewed
     (tmp_path / 'set_2026-07-29_070').mkdir()
     (tmp_path / 'set_2026-07-29_070' / SET_YAML).write_text('set_id: 20260729070\n')
-    row = load_sets(xlsx, tmp_path)[0][0]
+    row = load_sets(sets_file(tmp_path), tmp_path)[0][0]
     from mccs_data_qa.reports.ui.calsets import set_row_state
 
     assert set_row_state(row, {'set_2026-07-29_070'})['action'] == 'reconvert'

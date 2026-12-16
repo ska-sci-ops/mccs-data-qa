@@ -8,8 +8,8 @@ asks which to keep:
   filled from the other side, and two different values are a conflict.
 * set_tags.json: each set's tags are the union of both sides'. events.json: events are matched on their id; an event
   that differs on the two sides is a conflict.
-* Files on acacia that are not here are downloaded. The workbooks are not merged: mccs-analyse rebuilds them from the
-  merged log after this.
+* Files on acacia that are not here are downloaded. The workbooks and calibration_sets*.parquet are not merged: mccs-analyse rebuilds them
+  from the merged log after this.
 
 upload() then copies the folder up: the merged log, tags, events and workbooks over what is there, anything else only
 if acacia lacks it. The rclone binary is `<db>/rclone` (else `rclone` on the PATH), with `<db>/rclone.conf` if present.
@@ -38,7 +38,7 @@ WORK = ('.remote', '.sync')  # Scratch folders in <db>: acacia's copy, and the c
 # Never uploaded
 EXCLUDE = ['rclone', 'rclone.conf', '*.bak*', '*.tmp', 'latest.csv', '.remote/**', '.sync/**']
 # Uploaded over what is on acacia, because sync() has merged them
-MERGED = ['latest.parquet', TAGS, EVENTS, '*.xlsx']
+MERGED = ['latest.parquet', 'calibration_sets.parquet', 'calibration_set_details.parquet', TAGS, EVENTS, '*.xlsx']
 
 
 # ---- rclone

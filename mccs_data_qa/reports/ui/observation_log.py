@@ -6,7 +6,7 @@ pages it from the server (AG Grid's infinite row model): the browser asks for on
 server sorts, filters and searches them (select()). UTC start, Perth local time, Day/Night and LST come
 first (mccs-analyse writes the local time and Day/Night into the CSV; they are worked out here for older CSVs).
 
-From `<db>/calibration_sets.xlsx`:
+From `<db>/calibration_sets.parquet`:
 - The Set column names the calibration set of an observation: click it to open the set on the Reports page if it is
   converted, else on Browse sets.
 - Each correlator sweep has a Convert button: it converts that observation on its own, as a run
@@ -42,6 +42,7 @@ from mccs_data_qa.reports.ui.calsets import (
     nav,
     set_disk_state,
     set_of,
+    sets_file,
 )
 from mccs_data_qa.reports.ui.disk import WARM_EVERY, warm
 from mccs_data_qa.reports.ui.jobs import Job, ago
@@ -72,7 +73,7 @@ def set_column() -> dict:
     return {
         'field': '_set', 'headerName': 'Set', 'pinned': 'left', 'width': 125, 'filter': 'agNumberColumnFilter',
         'cellClass': 'obs-set-link',
-        'headerTooltip': 'The calibration set of the observation (calibration_sets.xlsx): click to open it',
+        'headerTooltip': 'The calibration set of the observation (calibration_sets.parquet): click to open it',
     }
 
 
@@ -195,12 +196,12 @@ def run_state(r: dict, existing: frozenset) -> dict:
     return st
 
 
-def set_index(xlsx: Path, root: Path) -> tuple[dict, dict[int, Path], dict[int, tuple]]:
-    """(obs_sets() map, {set ID: the folder it converts to}, {set ID: (date, observations)}) from the workbook, read
+def set_index(sets_path: Path, root: Path) -> tuple[dict, dict[int, Path], dict[int, tuple]]:
+    """(obs_sets() map, {set ID: the folder it converts to}, {set ID: (date, observations)}) from the sets file, read
     through the cache the Browse sets page shares."""
     from mccs_data_qa.convert_set import set_folder
 
-    rows, details = _read_sets(xlsx, xlsx.stat().st_mtime)
+    rows, details = _read_sets(sets_path, sets_path.stat().st_mtime)
     folders = {r['set_id']: set_folder(root, r['set_id'], r['date'], r.get('n_obs') == 1) for r in rows}
     info = {r['set_id']: (r['date'], int(r.get('n_obs') or 0)) for r in rows}
     return obs_sets(details), folders, info
@@ -254,16 +255,16 @@ def select(data: dict, q: dict) -> list[int]:
     return df.index.to_list()
 
 
-def log_key(log: Path, xlsx: Path) -> tuple:
-    """What changes when a database update rewrites the log or the workbook."""
-    return log, log.stat().st_mtime, xlsx.stat().st_mtime if xlsx.exists() else None
+def log_key(log: Path, sets_path: Path) -> tuple:
+    """What changes when a database update rewrites the log or the sets file."""
+    return log, log.stat().st_mtime, sets_path.stat().st_mtime if sets_path.exists() else None
 
 
 LOG: dict = {'data': None}  # The log as the grid pages it (load_log()), shared by every browser
 _LOAD = threading.Lock()
 
 
-def load_log(log: Path, xlsx: Path, root: Path) -> dict:
+def load_log(log: Path, sets_path: Path, root: Path) -> dict:
     """The log read for paging, again only when a database update rewrites it or the workbook (blocking: run it in a
     worker thread).
 
@@ -272,19 +273,19 @@ def load_log(log: Path, xlsx: Path, root: Path) -> dict:
         (each row's text, lower case), folders, info (as set_index()), error (why the Set column is missing)}
     """
     with _LOAD:
-        key = log_key(log, xlsx)
+        key = log_key(log, sets_path)
         if LOG['data'] and LOG['data']['key'] == key:
             return LOG['data']
-        has_sets = xlsx.exists()
+        has_sets = sets_path.exists()
         df = read_log(log)
         data = {'key': key, 'cols': grid_columns(df, has_sets), 'df': df, 'rows': grid_rows(df, has_sets),
                 'folders': {}, 'info': {}, 'error': None}
         if has_sets:
             try:
-                sets, data['folders'], data['info'] = set_index(xlsx, root)
+                sets, data['folders'], data['info'] = set_index(sets_path, root)
                 add_sets(data['rows'], sets, data['info'], root)
             except Exception as err:  # noqa: BLE001  A workbook mid-rewrite: the log is still worth showing
-                data['error'] = f'The Set column is missing because {xlsx.name} cannot be read: {err}'
+                data['error'] = f'The Set column is missing because {sets_path.name} cannot be read: {err}'
             df['_set'] = pd.array([r['_set'] for r in data['rows']], dtype='Int64')
         text = df.astype(object).where(df.notna(), '').astype(str)
         data['search'] = text.agg(' '.join, axis=1).str.lower()
@@ -293,8 +294,9 @@ def load_log(log: Path, xlsx: Path, root: Path) -> dict:
 
 
 def log_paths() -> tuple[Path, Path, Path]:
-    """The log (latest.parquet, or an old latest.csv until the next database update), the workbook and the sets root."""
-    return obslog.latest(STATE['db']), STATE['db'] / 'calibration_sets.xlsx', STATE['root']
+    """The log (latest.parquet, or an old latest.csv until the next database update), the sets file (see
+    calsets.sets_file()) and the sets root."""
+    return obslog.latest(STATE['db']), sets_file(STATE['db']), STATE['root']
 
 
 @app.post('/observations/page')
@@ -303,10 +305,10 @@ async def observations_block(request: Request):
     last} out, last being how many rows match. A sweep's Convert button and run are worked out here, for these rows
     only."""
     q = await request.json()
-    log, xlsx, root = log_paths()
+    log, sets_path, root = log_paths()
     if not log.exists():
         raise HTTPException(404, f'There is no {log}')
-    data = await run.io_bound(load_log, log, xlsx, root)
+    data = await run.io_bound(load_log, log, sets_path, root)
     pos = select(data, q)
     existing = calsets.folder_names(root)
     rows = [r | run_state(r, existing) for r in (data['rows'][i] for i in pos[q['start']:q['end']])]
@@ -316,7 +318,7 @@ async def observations_block(request: Request):
 @ui.page('/observations/')
 async def observations_page():
     """Observation log: every row of the log in a filterable, sortable, paged grid; sweeps convert as runs."""
-    log, xlsx, root = log_paths()
+    log, sets_path, root = log_paths()
     view = {'key': None, 'mtime': None, 'cols': None, 'n': 0, 'runs': None, 'quick': ''}
     want = nav().pop('obs_search', None)  # Search text, from the Coverage page
     if CONVERT not in PARSERS:
@@ -388,7 +390,7 @@ async def observations_page():
         ):
             return
         argv = [
-            str(r['_set']), f'--xlsx={xlsx}', f'--daq-dir={STATE["daq_dir"]}', f'--out-dir={root}',
+            str(r['_set']), f'--xlsx={STATE["db"] / "calibration_sets.xlsx"}', f'--daq-dir={STATE["daq_dir"]}', f'--out-dir={root}',
             f'--obs={r["Observation ID"]}', f'--station={r["Station ID"]}', *build_argv(fields, values),
         ]
         if err := argv_error(PARSERS[CONVERT], argv):
@@ -418,13 +420,14 @@ async def observations_page():
         log = obslog.latest(STATE['db'])
         if not log.exists():  # Gone mid-update: keep the rows shown
             return
-        key = log_key(log, xlsx)
+        sets = sets_file(STATE['db'])  # The Parquet may have been written since the page opened
+        key = log_key(log, sets)
         if key == view['key']:
             return
         first = view['key'] is None
         view['key'] = key
         try:
-            data = await run.io_bound(load_log, log, xlsx, root)
+            data = await run.io_bound(load_log, log, sets, root)
         finally:
             grid.run_grid_method('setGridOption', 'loading', False)  # Don't leave the overlay up on a bad log
         if data['error']:

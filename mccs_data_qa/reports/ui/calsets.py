@@ -13,7 +13,7 @@ Reports run from REPORTS, a queue shared across sets, as many at once as its Que
 to its front, and reports that read calibration runs wait for them. Conversions and database updates run from TOOLS,
 alongside, with their own setting.
 Also here: QA marks of sets, runs and stations, set tags, deleting and importing, and the rows of the
-the Browse sets grid, read from `<db>/calibration_sets.xlsx`.
+the Browse sets grid, read from `<db>/calibration_sets.parquet`.
 """
 
 import contextlib
@@ -32,6 +32,7 @@ from nicegui import app
 import openpyxl  # noqa: F401  # import eagerly: pandas' lazy import from concurrent io_bound threads races ("partially initialized module")
 import pandas  # noqa: F401  # same reason
 
+from mccs_data_qa import analyse
 from mccs_data_qa.reports.ui.argparse_form import (
     PARSERS,
     Field,
@@ -1102,12 +1103,28 @@ def warm_sets(root: Path, folders: list[Path]):
                 set_disk_state(d)
 
 
+def sets_file(db: Path) -> Path:
+    """The sets file in a database folder: calibration_sets.parquet, else the workbook of an older database if that is
+    all there is, else where the Parquet will be written."""
+    p = db / analyse.SETS
+    x = db / 'calibration_sets.xlsx'
+    return x if x.exists() and not p.exists() else p
+
+
 @functools.lru_cache(maxsize=2)
-def _read_sets(xlsx: Path, mtime: float) -> tuple[list[dict], dict[int, list[dict]]]:
-    """The set rows and their observations from calibration_sets.xlsx (cached per file version)."""
+def _read_sets(path: Path, mtime: float) -> tuple[list[dict], dict[int, list[dict]]]:
+    """The set rows and their observations from calibration_sets.parquet (or an old workbook), cached per file
+    version."""
     import pandas as pd
 
-    sheets = pd.read_excel(xlsx, sheet_name=['Calibration Sets', 'Set Details'])
+    if path.suffix == '.parquet':
+        sheets = {'Calibration Sets': pd.read_parquet(path),
+                  'Set Details': pd.read_parquet(path.with_name(analyse.DETAILS))}
+        for t in sheets.values():
+            t['Date (UTC)'] = pd.to_datetime(t['Date (UTC)'])  # Dates, not text, as the workbook gave them
+        sheets = {k: t.replace('', float('nan')) for k, t in sheets.items()}  # An empty cell is blank, as in the workbook
+    else:
+        sheets = pd.read_excel(path, sheet_name=['Calibration Sets', 'Set Details'])
     summary = sheets['Calibration Sets'].rename(columns=SET_FIELDS)
     rows = json.loads(summary[[c for c in SET_FIELDS.values() if c in summary]].to_json(orient='records', date_format='iso'))
     det = sheets['Set Details']
@@ -1119,16 +1136,16 @@ def _read_sets(xlsx: Path, mtime: float) -> tuple[list[dict], dict[int, list[dic
     return rows, details
 
 
-def load_sets(xlsx: Path, root: Path) -> tuple[list[dict], dict[int, list[dict]]]:
+def load_sets(path: Path, root: Path) -> tuple[list[dict], dict[int, list[dict]]]:
     """Set rows for the grid, each with the folder it converts to, and the observations of each set.
 
-    Returns ([], {}) if the workbook doesn't exist yet. Rows are copies, so a page can update them.
+    path is sets_file(db). Returns ([], {}) if it doesn't exist yet. Rows are copies, so a page can update them.
     """
     from mccs_data_qa.convert_set import set_folder
 
-    if not xlsx.exists():
+    if not path.exists():
         return [], {}
-    rows, details = _read_sets(xlsx, xlsx.stat().st_mtime)
+    rows, details = _read_sets(path, path.stat().st_mtime)
     rows = [r | {'folder': set_folder(root, r['set_id'], r['date'], r.get('n_obs') == 1)} for r in rows]
     rows = [r | set_row_state(r, set()) for r in rows]  # After the folder: the state (tags) needs it
     return rows, details

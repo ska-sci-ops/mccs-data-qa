@@ -8,7 +8,7 @@ header, which also sets how many run at once. Quicklooks go to the front of the 
 Every finished job is listed on the History page (`jobs/`, job_history.py), which also shows the logs of
 conversions and database updates. Each page's header links to the others.
 
-The Browse sets page (`sets/`, calibration_browser.py) lists every set in `<db>/calibration_sets.xlsx`,
+The Browse sets page (`sets/`, calibration_browser.py) lists every set in `<db>/calibration_sets.parquet`,
 converts sets and updates the database.
 
 The report page is a report_page.ReportPage, built from ui_kit's components; the styles are in ui_kit.css and
@@ -1007,7 +1007,7 @@ def main():
     )
     cli.add_argument('--port', type=int, default=8080)
     cli.add_argument(
-        '--db', type=Path, default=Path('db'), help='Database folder, which holds latest.parquet and calibration_sets.xlsx'
+        '--db', type=Path, default=Path('db'), help='Database folder, which holds latest.parquet and calibration_sets.parquet'
     )
     cli.add_argument('--daq-dir', type=Path, default=STATE['daq_dir'], help='Folder that holds the eb-* DAQ folders')
     cli.add_argument(
