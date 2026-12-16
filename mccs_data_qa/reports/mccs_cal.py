@@ -22,8 +22,16 @@ from ska_ost_low_uv.postx.aeps.eep_models import (
     EEP_DIR_ENV,
     _eep_path,
     eep_antenna_index,
-    eep_dirs,
 )
+
+try:
+    from ska_ost_low_uv.postx.aeps.eep_models import eep_dirs
+except ImportError:  # older ska-ost-low-uv: one folder in $POSTX_EEP_DIR
+
+    def eep_dirs() -> list[str]:
+        """Folders of $POSTX_EEP_DIR, split on os.pathsep."""
+        return [d for d in os.environ.get(EEP_DIR_ENV, '').split(os.pathsep) if d]
+
 
 with warnings.catch_warnings():
     # ska_sdp_datamodels.visibility raises a FutureWarning from xarray

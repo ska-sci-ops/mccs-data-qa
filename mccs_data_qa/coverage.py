@@ -58,16 +58,26 @@ def set_table(sw: pd.DataFrame, root: str | Path) -> pd.DataFrame:
     return summary
 
 
-def lst_hist(sw: pd.DataFrame) -> pd.DataFrame:
-    """Successful sweeps per LST hour (0-23), by Day and Night (AWST); plus Failed."""
-    lst = sw['LST Hour Bin']
+def hour_hist(sw: pd.DataFrame, col: str = 'LST Hour Bin', name: str = 'LST hour') -> pd.DataFrame:
+    """Successful sweeps per hour (0-23), by Day and Night (AWST); plus Failed."""
+    hr = sw[col]
     ok = sw['QA Status'] == 'Success'
     out = pd.DataFrame({
-        'Day': lst[ok & (sw['Day/Night (AWST)'] == 'Day')].value_counts(),
-        'Night': lst[ok & (sw['Day/Night (AWST)'] == 'Night')].value_counts(),
-        'Failed': lst[~ok].value_counts(),
+        'Day': hr[ok & (sw['Day/Night (AWST)'] == 'Day')].value_counts(),
+        'Night': hr[ok & (sw['Day/Night (AWST)'] == 'Night')].value_counts(),
+        'Failed': hr[~ok].value_counts(),
     })
-    return out.reindex(range(24), fill_value=0).fillna(0).astype(int).rename_axis('LST hour')
+    return out.reindex(range(24), fill_value=0).fillna(0).astype(int).rename_axis(name)
+
+
+def lst_hist(sw: pd.DataFrame) -> pd.DataFrame:
+    """Successful sweeps per LST hour (0-23), by Day and Night (AWST); plus Failed."""
+    return hour_hist(sw, 'LST Hour Bin', 'LST hour')
+
+
+def utc_hist(sw: pd.DataFrame) -> pd.DataFrame:
+    """Successful sweeps per UTC hour (0-23), by Day and Night (AWST); plus Failed."""
+    return hour_hist(sw, 'UTC Hour Bin', 'UTC hour')
 
 
 def monthly(sw: pd.DataFrame) -> pd.DataFrame:

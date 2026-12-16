@@ -34,6 +34,9 @@ def test_coverage(tmp_path):
 
     h = coverage.lst_hist(sw)
     assert len(h) == 24 and h.loc[7, 'Day'] == 2 and h.loc[19, 'Failed'] == 1 and h['Night'].sum() == 0
+    uh = coverage.utc_hist(sw)
+    assert len(uh) == 24 and uh.index.name == 'UTC hour'
+    assert uh.loc[2, 'Day'] == 2 and uh.loc[14, 'Failed'] == 1 and uh['Night'].sum() == 0
     m = coverage.monthly(sw)
     assert m.loc['2026-07', 'Total'] == 2 and list(m.columns) == ['S8-1', 'S9-2', 'Total']
 
@@ -49,3 +52,29 @@ def test_coverage(tmp_path):
     sets = coverage.set_table(sw, tmp_path)
     assert sets.set_index('Set ID').loc[20260729070, 'converted']
     assert coverage.not_converted(sets).empty
+
+
+def test_coverage_chart_options(tmp_path):
+    from mccs_data_qa.reports.ui import coverage_page
+
+    csv = tmp_path / 'latest.csv'
+    write_log(csv)
+    df = coverage.read_log(csv)
+    sw = coverage.sweeps(df)
+    sets = coverage.set_table(sw, tmp_path)
+    colors = {'qa_pass': '#0a0', 'qa_fail': '#a00'}
+
+    lst_map = coverage_page.set_map_options(sets, colors, 'LST')
+    assert lst_map['yAxis']['name'] == 'LST (h)'
+    not_conv_lst = next(s for s in lst_map['series'] if s['name'] == 'Not converted')['data']
+    assert not_conv_lst[0]['value'][1] == 7.0
+
+    utc_map = coverage_page.set_map_options(sets, colors, 'UTC')
+    assert utc_map['yAxis']['name'] == 'UTC (h)'
+    not_conv_utc = next(s for s in utc_map['series'] if s['name'] == 'Not converted')['data']
+    assert not_conv_utc[0]['value'][1] == round(2 + 46 / 60, 2)
+
+    lst_bar = coverage_page.hist_options(coverage.lst_hist(sw), colors, 'LST')
+    assert lst_bar['xAxis']['name'] == 'LST hour'
+    utc_bar = coverage_page.hist_options(coverage.utc_hist(sw), colors, 'UTC')
+    assert utc_bar['xAxis']['name'] == 'UTC hour'

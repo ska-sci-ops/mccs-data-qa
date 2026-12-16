@@ -1,10 +1,9 @@
-"""coverage_page.py: The Coverage page (`coverage/`) of the report UI: which sweeps we have, and which to convert.
+"""coverage_page.py: The Coverage page (`coverage/`) of the report UI: which sweeps we have, and when.
 
 From `<db>/latest.csv` (mccs_data_qa/coverage.py), between a start and an end date, for the stations picked:
-- Every set at its UTC date and LST: converted, not converted, or failed QA. Click one to open it.
-- Successful sweeps per LST hour, by day and night (AWST), and failed ones.
+- Every set at its UTC date and LST (or UTC): converted, not converted, or failed QA. Click one to open it.
+- Successful sweeps per LST or UTC hour, by day and night (AWST), and failed ones.
 - Successful sweeps per month and station.
-- Sets still on the server but not converted here, oldest first.
 - Data volume by mode.
 
 Reloads when a database update rewrites the CSV. Registered by report_ui.main().
@@ -50,9 +49,8 @@ def build(csv: Path, root: Path, start, end, stations, runs: bool) -> dict:
         'sets': sets if runs else sets[sets['Observations'] > 1],
         'n_sets': int((sets['Observations'] > 1).sum()),
         'n_runs': int((sets['Observations'] == 1).sum()),
-        'hist': coverage.lst_hist(sw),
+        'hist': {'LST': coverage.lst_hist(sw), 'UTC': coverage.utc_hist(sw)},
         'monthly': coverage.monthly(sw),
-        'todo': coverage.not_converted(sets),
         'volume': vol,
         'stations': coverage.stations(df),
     }
@@ -67,44 +65,49 @@ def records(df: pd.DataFrame) -> list[dict]:
     return out.astype(object).where(out.notna(), None).to_dict('records')
 
 
-def set_map_options(sets: pd.DataFrame, colors: dict) -> dict:
-    """ECharts scatter of the sets: UTC date across, LST up, coloured by state, sized by stations."""
+def set_map_options(sets: pd.DataFrame, colors: dict, axis: str = 'LST') -> dict:
+    """ECharts scatter of the sets: UTC date across, LST or UTC hour up, coloured by state."""
     state = pd.Series('Not converted', index=sets.index)
     state[sets['Status'] == 'FAILED'] = 'Failed QA'
     state[sets['converted']] = 'Converted'
     series = []
     for name, color in (('Converted', colors['qa_pass']), ('Not converted', '#7a9cc6'), ('Failed QA', colors['qa_fail'])):
         s = sets[state == name]
+        pts = []
+        for _, r in s.iterrows():
+            if pd.isna(r['UTC Time']):
+                continue
+            ts = pd.Timestamp(r['UTC Time'])
+            y = float(r['LST (hr)']) if axis == 'LST' else round(ts.hour + ts.minute / 60 + ts.second / 3600, 2)
+            pts.append({'value': [ts.isoformat(), y, int(r['Observations'])], 'name': str(r['Set ID'])})
         series.append({
             'type': 'scatter', 'name': name, 'itemStyle': {'color': color, 'opacity': 0.8},
             'symbolSize': 6,
-            'data': [{'value': [pd.Timestamp(r['UTC Time']).isoformat(), float(r['LST (hr)']),
-                                int(r['Observations'])],
-                      'name': str(r['Set ID'])}
-                     for _, r in s.iterrows() if pd.notna(r['UTC Time'])],
+            'data': pts,
         })
     return {
         'animation': False,
         'grid': {'left': 50, 'right': 20, 'top': 40, 'bottom': 70},
         'legend': {'top': 0},
-        'tooltip': {'trigger': 'item', ':formatter': 'p => `${p.name}<br>${p.value[0].slice(0, 16)} UTC<br>'
-                                                     'LST ${p.value[1]} h, ${p.value[2]} obs`'},
+        'tooltip': {'trigger': 'item',
+                    ':formatter': f'p => `${{p.name}}<br>${{p.value[0].slice(0, 16)}} UTC<br>'
+                                  f'{axis} ${{p.value[1]}} h, ${{p.value[2]}} obs`'},
         'xAxis': {'type': 'time'},
-        'yAxis': {'type': 'value', 'name': 'LST (h)', 'min': 0, 'max': 24, 'interval': 3},
+        'yAxis': {'type': 'value', 'name': f'{axis} (h)', 'min': 0, 'max': 24, 'interval': 3},
         'dataZoom': [{'type': 'slider', 'xAxisIndex': 0, 'bottom': 10}, {'type': 'inside', 'xAxisIndex': 0}],
         'series': series,
     }
 
 
-def hist_options(h: pd.DataFrame, colors: dict) -> dict:
-    """ECharts stacked bars of sweeps per LST hour: Night, Day, Failed."""
+def hist_options(h: pd.DataFrame, colors: dict, axis: str = 'LST') -> dict:
+    """ECharts stacked bars of sweeps per LST or UTC hour: Night, Day, Failed."""
     return {
         'animation': False,
         'grid': {'left': 50, 'right': 20, 'top': 40, 'bottom': 40},
         'legend': {'top': 0},
         'tooltip': {'trigger': 'axis'},
-        'xAxis': {'type': 'category', 'data': [str(i) for i in h.index], 'name': 'LST hour', 'nameLocation': 'middle',
-                  'nameGap': 25},
+        'xAxis': {'type': 'category', 'data': [str(i) for i in h.index], 'name': f'{axis} hour',
+                  'nameLocation': 'middle', 'nameGap': 25},
         'yAxis': {'type': 'value', 'name': 'Sweeps'},
         'series': [{'type': 'bar', 'stack': 'all', 'name': k, 'data': [int(v) for v in h[k]],
                     'itemStyle': {'color': c}}
@@ -114,12 +117,12 @@ def hist_options(h: pd.DataFrame, colors: dict) -> dict:
 
 @ui.page('/coverage/')
 async def coverage_page():
-    """Coverage: sweeps by date, LST and station, and what is left to convert."""
+    """Coverage: sweeps by date, LST/UTC and station."""
     csv, root = STATE['db'] / 'latest.csv', STATE['root']
     c = theme_colors(KIT_CSS, HERE / 'report_ui.css')
     colors = {'qa_pass': c['qa_pass'], 'qa_fail': c['qa_fail']}
     view = {'mtime': None, 'start': None, 'end': None, 'stations': [], 'runs': False, 'data': None, 'busy': False,
-            'again': False}
+            'again': False, 'map_time': 'LST', 'hist_time': 'LST'}
 
     def open_set(set_id: int):
         """Open a set on Reports if it is converted; else a set on Browse sets, or a run on the Observation log,
@@ -164,11 +167,6 @@ async def coverage_page():
             f'{data["n_runs"]} single-station runs'
         )
         charts.refresh()
-        todo = data['todo'][['Set ID', 'UTC Time', 'LST (hr)', 'Day/Night (AWST)', 'Observations', 'Stations', 'Status',
-                             'On disk']]
-        # Through the grid's API: replacing grid.options and calling update() doesn't reliably reach the browser
-        todo_grid.run_grid_method('setGridOption', 'rowData', records(todo))
-        todo_label.set_text(f'{len(data["todo"])} sets')
         tables.refresh()
         if view['again']:
             view['again'] = False
@@ -189,21 +187,34 @@ async def coverage_page():
             return
         with ui.row().classes('w-full no-wrap gap-4'):
             with ui.card().classes('w-3/5'):
-                ui.label('Sets by date and LST').classes('text-subtitle1')
+                with ui.row().classes('w-full items-center gap-2'):
+                    ui.label(f'Sets by date and {view["map_time"]}').classes('text-subtitle1')
+                    ui.space()
+                    ui.select(['LST', 'UTC'], value=view['map_time'],
+                              on_change=lambda e: (view.update(map_time=e.value), charts.refresh())).props(
+                        'dense outlined options-dense'
+                    ).classes('w-24')
                 ui.label('Click a set to open it: on Reports if converted, otherwise where it can be converted').classes(
                     'text-xs text-grey-7')
                 sets = data['sets']
                 marks = eo.time_series(eo.station_events(STATE['db'], view['stations'] or None),
                                        sets['UTC Time'].min() if len(sets) else None,
                                        sets['UTC Time'].max() if len(sets) else None)
-                ui.echart(eo.add(set_map_options(sets, colors), marks),
+                ui.echart(eo.add(set_map_options(sets, colors, view['map_time']), marks),
                           on_point_click=lambda e: None if eo.is_event(e) else open_set(int(e.name))).classes(
                     'w-full').style('height: 420px')
             with ui.card().classes('grow'):
-                ui.label('Sweeps per LST hour').classes('text-subtitle1')
+                with ui.row().classes('w-full items-center gap-2'):
+                    ui.label(f'Sweeps per {view["hist_time"]} hour').classes('text-subtitle1')
+                    ui.space()
+                    ui.select(['LST', 'UTC'], value=view['hist_time'],
+                              on_change=lambda e: (view.update(hist_time=e.value), charts.refresh())).props(
+                        'dense outlined options-dense'
+                    ).classes('w-24')
                 ui.label('Shows the successful sweeps by day and night (AWST), and the failed ones').classes(
                     'text-xs text-grey-7')
-                ui.echart(hist_options(data['hist'], colors)).classes('w-full').style('height: 420px')
+                ui.echart(hist_options(data['hist'][view['hist_time']], colors, view['hist_time'])).classes(
+                    'w-full').style('height: 420px')
 
     @ui.refreshable
     def tables():
@@ -269,34 +280,7 @@ async def coverage_page():
         if not csv.exists():
             ui.label(f'There is no {csv} yet: run Update database on the Browse sets page.').classes('text-orange-9')
         charts()
-        with ui.card().classes('w-full'):
-            with ui.row().classes('w-full items-center gap-2'):
-                ui.label('On the server, not converted').classes('text-subtitle1')
-                todo_label = ui.label().classes('text-xs text-grey-7')
-                ui.label('oldest first: convert them before the server deletes them. Click one to open it on '
-                         'Browse sets.').classes('text-xs text-grey-7')
-                ui.space()
-                ui.button(icon='download', on_click=lambda: todo_grid.run_grid_method(
-                    'exportDataAsCsv', {'fileName': 'not_converted.csv'})).props('flat dense').tooltip(
-                    'Download the table as CSV')
-            todo_grid = ui.aggrid({
-                'columnDefs': [
-                    {'field': 'Set ID', 'headerName': 'Set ID', 'width': 125, 'cellClass': 'obs-set-link'},
-                    {'field': 'UTC Time', 'headerName': 'UTC start', 'width': 150},
-                    {'field': 'LST (hr)', 'headerName': 'LST (h)', 'width': 90, 'type': 'numericColumn'},
-                    {'field': 'Day/Night (AWST)', 'headerName': 'Day/Night', 'width': 105},
-                    {'field': 'Observations', 'headerName': 'Obs', 'width': 75, 'type': 'numericColumn'},
-                    {'field': 'On disk', 'headerName': 'On disk', 'width': 90, 'type': 'numericColumn'},
-                    {'field': 'Status', 'headerName': 'Status', 'width': 95},
-                    {'field': 'Stations', 'headerName': 'Stations', 'flex': 1, 'minWidth': 200,
-                     'tooltipField': 'Stations'},
-                ],
-                'rowData': [], **GRID_OPTIONS, 'suppressFieldDotNotation': True,
-                'defaultColDef': GRID_OPTIONS['defaultColDef'] | {'sortable': True, 'filter': True},
-            }, auto_size_columns=False).classes('ui-grid w-full').style('height: 300px')
-            todo_grid.on('cellClicked', lambda e: open_set(int(e.args['data']['Set ID'])))
         tables()
-    ui.add_css('.ui-grid .obs-set-link { color: var(--q-primary); text-decoration: underline; cursor: pointer; }')
     spinner.set_visibility(False)
     ui.timer(10.0, refresh)
     await ui.context.client.connected()
