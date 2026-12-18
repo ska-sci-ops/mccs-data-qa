@@ -53,6 +53,7 @@ mccs-scan-test-executions = "mccs_data_qa.scan_test_executions:main"
 mccs-convert-set = "mccs_data_qa.convert_set:main"
 mccs-convert-eb = "mccs_data_qa.convert_set:main_eb"
 mccs-report-ui = "mccs_data_qa.reports.ui.report_ui:main"
+mccs-deploy-history = "mccs_data_qa.deploy_history:main"
 
 [[tool.uv.index]]
 name = "skao"

@@ -60,6 +60,10 @@ SEVERITIES = {
 FIELDS = ('id', 'title', 'type', 'severity', 'start', 'end', 'ongoing', 'stations', 'antennas', 'description',
           'reference', 'created', 'created_by', 'updated', 'updated_by')
 ID_RE = re.compile(r'^EV-(\d{4})-(\d+)$')
+# Jira keys (SPRTS-1378, SKB-1621, LOW-2822, REL-3391...): upper case, as Jira writes them, so stations (S8-1) and
+# antennas (SB02-05) are not taken for them. Links are https://jira.skatelescope.org/browse/<key> (report_ui.js).
+JIRA_RE = re.compile(r'\b([A-Z][A-Z]+)-(\d+)\b')
+NOT_JIRA = {'UTF', 'ISO', 'SHA', 'MD', 'RFC'}  # ponytail: known look-alikes; add to it as they turn up
 
 
 def events_path(db: str | Path) -> Path:
@@ -110,6 +114,17 @@ def normalise(ev: dict) -> dict:
     for k in ('description', 'reference', 'created_by', 'updated_by', 'id'):
         out[k] = str(out[k] or '').strip()
     return out
+
+
+def jira_keys(*texts: str) -> list[str]:
+    """Jira keys in text, each once, in the order first named."""
+    keys = (f'{p}-{n}' for t in texts for p, n in JIRA_RE.findall(t or '') if p not in NOT_JIRA)
+    return list(dict.fromkeys(keys))
+
+
+def tickets(ev: dict) -> list[str]:
+    """The Jira tickets an event names in its title, reference or description."""
+    return jira_keys(ev.get('title'), ev.get('reference'), ev.get('description'))
 
 
 def problems(ev: dict) -> list[str]:

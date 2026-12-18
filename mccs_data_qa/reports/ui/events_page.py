@@ -41,8 +41,14 @@ def local_input(t: str | None) -> str:
     return ts.strftime('%Y-%m-%dT%H:%M') if ts is not None else ''
 
 
+# A duck's silhouette, facing right, in a 24 x 20 box: tail, body, neck, head and beak
+DUCK = ('M1 8 L5 11.5 C4.5 16 8 19 13 19 C18 19 21.5 16 20.5 12 C20 10.5 18.5 9.8 17 9.6 C18.6 8.6 19.6 7.4 19.7 5.9 '
+        'L23.6 5.6 L23.2 4.3 L19.6 3.9 C19.2 1.6 17.2 0.4 15 0.8 C12.6 1.3 11.8 4.3 13.3 6.9 C14.3 8.5 12.8 9.6 10.8 9.6 '
+        'C7.8 9.6 5.8 10.2 4.6 10.6 Z')
+
+
 def timeline_options(evs: list[dict]) -> dict:
-    """ECharts timeline: a row per station (and one for the whole site), a bar per event in its type's colour."""
+    """ECharts timeline: a row per station (and one for the whole site), a duck per event in its type's colour."""
     rows = [SITE, *sorted({s for e in evs for s in e['stations']}, key=station_key)]
     data = []
     for e in evs:
@@ -66,13 +72,22 @@ def timeline_options(evs: list[dict]) -> dict:
         'dataZoom': [{'type': 'slider', 'xAxisIndex': 0, 'bottom': 10}, {'type': 'inside', 'xAxisIndex': 0}],
         'series': [{
             'type': 'custom', 'encode': {'x': [1, 2], 'y': 0}, 'data': data,
-            # A bar from start to end at least 6 px wide, so a moment shows too
+            # A duck at the start, facing forward in time; an event with a duration trails a wake to its end
             ':renderItem': '''(params, api) => {
                 const y = api.value(0), a = api.coord([api.value(1), y]), b = api.coord([api.value(2), y]);
-                const h = api.size([0, 1])[1] * 0.6;
-                return {type: 'rect', shape: {x: a[0], y: a[1] - h / 2, width: Math.max(b[0] - a[0], 6), height: h},
-                        style: api.style()};
-            }''',
+                const h = api.size([0, 1])[1] * 0.75, w = h * 1.2, top = a[1] - h / 2, style = api.style();
+                const children = [];
+                if (b[0] - a[0] > w)
+                    children.push({type: 'rect', style, shape: {x: a[0], y: top + h * 0.8, width: b[0] - a[0],
+                                                                height: Math.max(h * 0.12, 1.5)}});
+                children.push(
+                    // Placed and scaled by the element's transform: ECharts lays out shape.x/y/width/height only
+                    // when it first draws a path, so ducks reused on zoom would keep their old place
+                    {type: 'path', style, x: a[0], y: top, scaleX: w / 24, scaleY: h / 20, shape: {pathData: DUCK}},
+                    {type: 'circle', style: {fill: '#fff'}, silent: true,
+                     shape: {cx: a[0] + w * 0.67, cy: top + h * 0.17, r: Math.max(h * 0.06, 1)}});
+                return {type: 'group', children};
+            }'''.replace('DUCK', repr(DUCK)),
         }],
     }
 
@@ -160,7 +175,7 @@ def rows_of(evs: list[dict]) -> list[dict]:
             'type_label': events.TYPES[e['type']][0], 'severity_label': events.SEVERITIES[e['severity']][0],
             'start_text': a.strftime('%Y-%m-%d %H:%M'),
             'end_text': 'ongoing' if e['ongoing'] else b.strftime('%Y-%m-%d %H:%M') if b > a else '',
-            'stations_text': ', '.join(e['stations']) or SITE, 'antennas_text': ', '.join(e['antennas']),
+            'stations_text': ', '.join(e['stations']) or SITE, 'tickets': events.tickets(e),
         })
     return out
 
@@ -177,7 +192,9 @@ async def events_page():
             return
         view['sig'] = sig
         view['events'] = await run.io_bound(events.load, db)
-        grid.run_grid_method('setGridOption', 'rowData', rows_of(view['events']))
+        # Into the options, not a grid method: the table's tab may not be mounted yet, and would miss the call
+        grid.options['rowData'] = rows_of(view['events'])
+        grid.update()
         timeline.refresh()
         count.set_text(f'{len(view["events"])} events in {events.events_path(db)}')
 
@@ -223,31 +240,45 @@ async def events_page():
             count = ui.label().classes('text-xs text-grey-7')
         ui.label(
             'What happened on site: construction, handovers, maintenance, faults, outages, RFI, solar activity. '
-            'Station health, Trends and Coverage draw these on their charts. Click a bar or a row to edit it.'
+            'Station health, Trends and Coverage draw these on their charts (deployments only when picked in the '
+            "chart's legend). Click a duck or a row to edit it."
         ).classes('text-xs text-grey-7')
-        with ui.card().classes('w-full'):
+        # The timeline and the table don't both fit on a screen: one at a time
+        with ui.tabs().props('dense no-caps align=left').classes('text-primary') as tabs:
+            timeline_tab = ui.tab('Timeline', icon='view_timeline')
+            table_tab = ui.tab('Table', icon='table_rows')
+        panels = ui.tab_panels(tabs, value=timeline_tab).classes('w-full bg-transparent')
+        with panels, ui.tab_panel(timeline_tab).classes('p-0'), ui.card().classes('w-full'):
             timeline()
         sev_style = ('p => ({background: ' + str({k: v[1] for k, v in events.SEVERITIES.items()}).replace("'", '"')
                      + '[p.data.severity], color: "white"})')
-        grid = ui.aggrid({
-            'columnDefs': [
-                {'field': 'id', 'headerName': 'ID', 'width': 125, 'pinned': 'left', 'sort': 'desc'},
-                {'field': 'start_text', 'headerName': 'Start (UTC)', 'width': 150},
-                {'field': 'end_text', 'headerName': 'End (UTC)', 'width': 150},
-                {'field': 'type_label', 'headerName': 'Type', 'width': 150},
-                {'field': 'severity_label', 'headerName': 'Severity', 'width': 105, ':cellStyle': sev_style},
-                {'field': 'stations_text', 'headerName': 'Stations', 'width': 160, 'tooltipField': 'stations_text'},
-                {'field': 'title', 'headerName': 'Title', 'flex': 1, 'minWidth': 220, 'tooltipField': 'title'},
-                {'field': 'antennas_text', 'headerName': 'Antennas', 'width': 130, 'tooltipField': 'antennas_text'},
-                {'field': 'reference', 'headerName': 'Reference', 'width': 140, 'tooltipField': 'reference'},
-                {'field': 'description', 'headerName': 'Description', 'width': 220, 'tooltipField': 'description'},
-                {'field': 'updated_by', 'headerName': 'By', 'width': 70},
-            ],
-            'rowData': [], **GRID_OPTIONS,
-            'defaultColDef': GRID_OPTIONS['defaultColDef'] | {'sortable': True, 'filter': True, 'floatingFilter': True},
-            ':getRowId': 'p => p.data.id',
-        }, auto_size_columns=False).classes('ui-grid w-full').style('height: 45vh')
-        grid.on('cellClicked', lambda e: edit((e.args.get('data') or {}).get('id')))
+        with panels, ui.tab_panel(table_tab).classes('p-0'):
+            grid = ui.aggrid({
+                'columnDefs': [
+                    {'field': 'id', 'headerName': 'ID', 'width': 125, 'pinned': 'left', 'sort': 'desc'},
+                    {'field': 'start_text', 'headerName': 'Start (UTC)', 'width': 150},
+                    {'field': 'end_text', 'headerName': 'End (UTC)', 'width': 150},
+                    {'field': 'type_label', 'headerName': 'Type', 'width': 150},
+                    {'field': 'severity_label', 'headerName': 'Severity', 'width': 105, ':cellStyle': sev_style},
+                    {'field': 'stations_text', 'headerName': 'Stations', 'width': 160, 'tooltipField': 'stations_text'},
+                    {'field': 'title', 'headerName': 'Title', 'flex': 1, 'minWidth': 220, 'tooltipField': 'title'},
+                    {'field': 'tickets', 'headerName': 'Tickets', 'width': 160, ':cellRenderer': 'reportUI.tickets',
+                     ':tooltipValueGetter': 'p => (p.value || []).join(", ")'},
+                    {'field': 'reference', 'headerName': 'Reference', 'width': 200, 'tooltipField': 'reference',
+                     ':cellRenderer': 'reportUI.reference'},
+                    {'field': 'description', 'headerName': 'Description', 'width': 220, 'tooltipField': 'description'},
+                    {'field': 'updated_by', 'headerName': 'By', 'width': 70},
+                ],
+                'rowData': [], **GRID_OPTIONS,
+                'defaultColDef': GRID_OPTIONS['defaultColDef'] | {'sortable': True, 'filter': True, 'floatingFilter': True},
+                ':getRowId': 'p => p.data.id',
+            }, auto_size_columns=False).classes('ui-grid w-full').style('height: calc(100vh - 330px); min-height: 300px')
+
+        def clicked(e):
+            if e.args.get('colId') not in ('tickets', 'reference'):  # Their links open Jira or GitLab, not the editor
+                return edit((e.args.get('data') or {}).get('id'))
+
+        grid.on('cellClicked', clicked)
     ui.timer(5.0, reload)
     await ui.context.client.connected()
     await reload(force=True)

@@ -50,6 +50,17 @@
     time: (p) => p.value ? p.value.slice(11, 16) : '',
     lst: (p) => p.value?.toFixed(1),
     tags: (p) => (p.value || []).map((t) => chip('tag', '#' + t)).join(' '),
+    // Jira keys (events.tickets(): [A-Z]+-digits only, so safe as HTML) as links to the SKAO Jira
+    // Free text with links: each http(s) URL a link (a GitLab commit shown as project@sha), the rest escaped
+    reference: (p) => {
+      const esc = (t) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+      const short = (u) => u.replace(/^https?:\/\/(www\.)?/, '')
+        .replace(/^.*\/([^/]+)\/-\/commit\/([0-9a-f]{9})[0-9a-f]*(#.*)?$/, '$1@$2');
+      return (p.value || '').split(/(https?:\/\/\S+)/).map((t, i) => i % 2
+        ? `<a class="ui-ticket" href="${esc(t)}" target="_blank" rel="noopener">${esc(short(t))}</a>` : esc(t)).join('') || none;
+    },
+    tickets: (p) => (p.value || []).map((k) =>
+      `<a class="ui-ticket" href="https://jira.skatelescope.org/browse/${k}" target="_blank" rel="noopener">${k}</a>`).join(', ') || none,
     // '#a #b', so the search box and the column filter find '#dcp-night-comparison' as well as 'dcp-night'
     tagsText,
     // Edited tags text back to a list: '#a, #b c' is ['a', 'b', 'c']; the server cleans and stores them

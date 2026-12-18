@@ -50,6 +50,20 @@ again after any respider, then upload `db/latest.parquet`.
 The Update database menu on Browse sets does the same with **Rescan test_executions** (off by default; it is greyed out where
 `--test-executions-dir` does not exist, so on every server but the MCCS one).
 
+To record what production ran, run `mccs-deploy-history` against a pulled checkout of ska-low-deploy:
+
+```
+mccs-deploy-history ~/Data/gitlab/ska-low-deploy [--db db] [--ref main]
+```
+
+It reads each merge to main that touched production's helmfile or values (`low-aa`, `aa0.5` before Oct 2025) and writes
+events to `db/events.json`: releases with the component versions that changed, TPM and CBF firmware changes, stations
+added to or dropped from the telmodel, ska-low-tmdata bumps and production config changes. It needs `git`, `yq` and the
+public gitlab.com API. It owns the events it makes (`created_by` `mccs-deploy-history`): a run adds, updates and drops
+them, so edit them in ska-low-deploy rather than by hand; other events are left alone. The QA charts draw them as a
+*Deployments* series, hidden until picked in the legend. `docs/system_overview.md` shows how the deployment, firmware
+and hardware fit together.
+
 ### Syncing with acacia
 
 The MCCS server and the data analysis server both add to the database, so the upload first downloads acacia's `db/`

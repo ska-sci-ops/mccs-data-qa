@@ -45,3 +45,7 @@
 /* Calibration card: a run's name opens its report */
 .run-link { cursor: pointer; color: var(--q-primary); }
 .run-link:hover { text-decoration: underline; }
+
+/* Events table: Jira tickets */
+.ui-ticket { color: var(--q-primary); text-decoration: none; }
+.ui-ticket:hover { text-decoration: underline; }

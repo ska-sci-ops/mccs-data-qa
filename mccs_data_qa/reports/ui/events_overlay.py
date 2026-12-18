@@ -1,7 +1,8 @@
 """events_overlay.py: Site events (mccs_data_qa/events.py) drawn on the QA pages' ECharts charts.
 
 An event with a duration is a shaded band in its type's colour, a moment a dashed line; hover one for its details.
-Each is an 'Events' series, so the chart's legend shows or hides them:
+Events are an 'Events' series, so the chart's legend shows or hides them; those mccs-deploy-history makes (releases,
+firmware, telmodel and config changes) are a 'Deployments' series of their own, hidden until picked in the legend:
 - time_series(): for a time x axis (antenna histories, the Coverage set map).
 - category_series(): for an x axis of sets (the heatmaps): an event covers the sets observed during it, and a moment
   marks the first set after it.
@@ -14,6 +15,8 @@ import pandas as pd
 from mccs_data_qa import events
 
 SERIES = 'Events'
+DEPLOY_SERIES = 'Deployments'
+DEPLOY_BY = 'mccs-deploy-history'  # deploy_history.BY; not imported, so the pages don't load its GitLab code
 _CACHE: dict = {'sig': None, 'events': []}  # The events file, read again when it changes; shared by every browser
 
 
@@ -47,9 +50,9 @@ def _line(ev: dict, x) -> dict:
             'label': {'formatter': ev['id'], 'fontSize': 9, 'color': color}}
 
 
-def _series(bands: list, lines: list) -> dict:
+def _series(bands: list, lines: list, name: str = SERIES) -> dict:
     return {
-        'type': 'line', 'name': SERIES, 'data': [], 'tooltip': {'trigger': 'item'},
+        'type': 'line', 'name': name, 'data': [], 'tooltip': {'trigger': 'item'},
         'itemStyle': {'color': '#9aa0a6'},
         # Markers have a z of their own (an area's is 1), under a heatmap's cells (2) unless raised
         'markArea': {'silent': False, 'data': bands, 'tooltip': {'trigger': 'item'}, 'z': 10},
@@ -57,9 +60,22 @@ def _series(bands: list, lines: list) -> dict:
     }
 
 
-def time_series(evs: list[dict], t0=None, t1=None) -> dict | None:
-    """The events as an 'Events' series for a time x axis, clipped to t0 to t1 (the data's range, so an event
-    doesn't stretch the axis), or None if none falls in it."""
+def _split(evs: list[dict], one) -> list[dict] | None:
+    """The 'Events' and 'Deployments' series one(events, name) makes of these events (None from it: no series),
+    or None if neither has any."""
+    groups = ((SERIES, [e for e in evs if e.get('created_by') != DEPLOY_BY]),
+              (DEPLOY_SERIES, [e for e in evs if e.get('created_by') == DEPLOY_BY]))
+    out = [s for name, group in groups if group and (s := one(group, name))]
+    return out or None
+
+
+def time_series(evs: list[dict], t0=None, t1=None) -> list[dict] | None:
+    """The events as 'Events' and 'Deployments' series for a time x axis, clipped to t0 to t1 (the data's range,
+    so an event doesn't stretch the axis), or None if none falls in it."""
+    return _split(evs, lambda group, name: _time_series(group, t0, t1, name))
+
+
+def _time_series(evs: list[dict], t0, t1, name: str) -> dict | None:
     t0, t1 = events.utc(t0), events.utc(t1)
     bands, lines = [], []
     for ev in evs:
@@ -71,7 +87,7 @@ def time_series(evs: list[dict], t0=None, t1=None) -> dict | None:
             bands.append(_band(ev, a.isoformat(), b.isoformat()))
         else:
             lines.append(_line(ev, a.isoformat()))
-    return _series(bands, lines) if bands or lines else None
+    return _series(bands, lines, name) if bands or lines else None
 
 
 def station_events(db, stations) -> list[dict]:
@@ -81,12 +97,16 @@ def station_events(db, stations) -> list[dict]:
 
 def is_event(e) -> bool:
     """Whether a chart click was on an event, which the chart's own click handler should ignore."""
-    return getattr(e, 'series_name', None) == SERIES
+    return getattr(e, 'series_name', None) in (SERIES, DEPLOY_SERIES)
 
 
-def category_series(evs: list[dict], categories: list[str], times: list) -> dict | None:
-    """The events as an 'Events' series for an x axis of categories (sets) observed at these times, or None if no
-    event falls among them."""
+def category_series(evs: list[dict], categories: list[str], times: list) -> list[dict] | None:
+    """The events as 'Events' and 'Deployments' series for an x axis of categories (sets) observed at these times,
+    or None if no event falls among them."""
+    return _split(evs, lambda group, name: _category_series(group, categories, times, name))
+
+
+def _category_series(evs: list[dict], categories: list[str], times: list, name: str) -> dict | None:
     t = pd.to_datetime(pd.Series(times))
     bands, lines = [], []
     for ev in evs:
@@ -98,22 +118,23 @@ def category_series(evs: list[dict], categories: list[str], times: list) -> dict
             after = [c for c, x in zip(categories, t, strict=True) if pd.notna(x) and x >= a]
             if after and after[0] != categories[0]:  # Before the first set: nothing to mark it against
                 lines.append(_line(ev, after[0]))
-    return _series(bands, lines) if bands or lines else None
+    return _series(bands, lines, name) if bands or lines else None
 
 
-def add(options: dict, series: dict | None) -> dict:
-    """Chart options with the events series added, and a legend entry to hide it."""
-    if series is None:
+def add(options: dict, series: list[dict] | None) -> dict:
+    """Chart options with the events series added, and legend entries to show or hide them (Deployments hidden)."""
+    if not series:
         return options
     # A large heatmap draws progressively, on a canvas layer above the others, which would hide the events whatever
     # their z: drawn at once, it stays under them
     for s in options.get('series', []):
         if s.get('type') == 'heatmap':
             s['progressive'] = 0
-    options['series'] = [*options.get('series', []), series]
+    options['series'] = [*options.get('series', []), *series]
     legend = options.get('legend') or {'top': 0, 'right': 10}
     names = legend.get('data')
     if names is not None:
-        legend['data'] = [*names, SERIES]
+        legend['data'] = [*names, *(s['name'] for s in series)]
+    legend['selected'] = legend.get('selected', {}) | {DEPLOY_SERIES: False}  # Busy: shown on request
     options['legend'] = legend
     return options

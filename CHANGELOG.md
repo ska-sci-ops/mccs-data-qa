@@ -7,6 +7,16 @@ The report UI shows this file under Reviewer > About.
 
 ### Added
 
+- `mccs-deploy-history REPO [--db db] [--ref main]`: mines ska-low-deploy's git history for what production ran and
+  writes site events: releases with the ska-low component versions that changed, TPM FPGA firmware (from the
+  ska-low-mccs-spshw image) and CBF Alveo firmware (corr, pss, pst) changes, stations added to or dropped from the
+  telmodel, ska-low-tmdata bumps with their commits, and production config changes with the value paths and CBF station
+  links. Runs again safely: it updates and drops only its own events. In `mccs_data_qa.deploy_history`.
+- Events table: a *Tickets* column (in place of *Antennas*) links every Jira key an event names (SPRTS, SKB, LOW, REL...)
+  to jira.skatelescope.org, and *Reference* links its URLs (a GitLab commit shown as project@sha).
+- `docs/system_overview.md`: diagrams of the signal path, the control stack and the deployment flow, with the production
+  component and firmware versions.
+
 - The calibration sets are also written as Parquet: `mccs-analyse` writes `calibration_sets.parquet` and
   `calibration_set_details.parquet` beside `calibration_sets.xlsx`, and the Browse sets and Observation log pages read
   the Parquet (or an older database's workbook until the next update), which loads faster. `mccs-convert-set` still
@@ -70,6 +80,10 @@ The report UI shows this file under Reviewer > About.
 
 ### Changed
 
+- Events page: the timeline and the table are on separate tabs, and the timeline draws each event as a duck in its
+  type's colour.
+- QA chart overlays: the deploy history's events are a *Deployments* series of their own, hidden until picked in the
+  legend, so the charts stay readable.
 - The observation log is now `db/latest.parquet`, not `latest.csv`: `mccs-spider` writes it (and a dated
   `<date>.parquet`), and `mccs-analyse` and the report UI read it. An old `latest.csv` is still read until the next
   `mccs-spider` or `mccs-analyse` writes the Parquet, so run one of them once after updating. `pyarrow` is now
